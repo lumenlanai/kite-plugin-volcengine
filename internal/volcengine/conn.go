@@ -158,6 +158,17 @@ func moneyMinor(value json.Number, scale int64, currency string) *Money {
 	return &Money{AmountMinor: whole.Int64(), Currency: currency}
 }
 
+func nextPage(cursor string) (int, error) {
+	if cursor == "" {
+		return 1, nil
+	}
+	page, err := strconv.Atoi(cursor)
+	if err != nil || page <= 0 || page > 10000 {
+		return 0, ErrInput
+	}
+	return page, nil
+}
+
 type cloudArgs struct {
 	QuoteID       string   `json:"quoteId"`
 	ServerID      string   `json:"serverId"`
