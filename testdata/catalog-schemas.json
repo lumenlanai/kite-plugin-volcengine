@@ -1,0 +1,12 @@
+{
+  "get_account": {"type":"object","properties":{},"additionalProperties":false},
+  "get_billing": {"type":"object","properties":{},"additionalProperties":false},
+  "list_resources": {"type":"object","properties":{"region":{"type":"string"},"kind":{"type":"string"},"cursor":{"type":"string"}},"additionalProperties":false},
+  "list_network": {"type":"object","properties":{"region":{"type":"string"}},"required":["region"],"additionalProperties":false},
+  "ensure_network": {"type":"object","properties":{"region":{"type":"string"},"instanceType":{"type":"string"},"zone":{"type":"string"}},"required":["region","instanceType"],"additionalProperties":false},
+  "stop_server": {"type":"object","properties":{"region":{"type":"string"},"instanceId":{"type":"string"}},"required":["region","instanceId"],"additionalProperties":false},
+  "preview_start_server": {"type":"object","properties":{"instanceId":{"type":"string"},"region":{"type":"string"}},"required":["instanceId"],"additionalProperties":false},
+  "start_server": {"type":"object","properties":{"instanceId":{"type":"string"},"region":{"type":"string"}},"required":["instanceId"],"additionalProperties":false},
+  "preview_release_server": {"type":"object","properties":{"region":{"type":"string"},"instanceId":{"type":"string"}},"required":["region","instanceId"],"additionalProperties":false},
+  "release_server": {"type":"object","properties":{"region":{"type":"string"},"instanceId":{"type":"string"}},"required":["region","instanceId"],"additionalProperties":false}
+}
