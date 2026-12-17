@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"regexp"
 
 	"github.com/lumenlanai/kite/pluginsdk/server"
 )
@@ -15,6 +16,8 @@ import (
 var toolsJSON []byte
 
 const reconcileTool = "reconcile"
+
+var reconcileIdentifier = regexp.MustCompile(`^[a-zA-Z0-9-]{1,64}$`)
 
 type toolDefinition struct {
 	Name         string          `json:"name"`
@@ -58,10 +61,6 @@ func New(name, version string, requester Requester) (*server.Server, error) {
 	return server.New(name, version, tools)
 }
 
-type invocationPreview struct {
-	Target ReconcileTarget `json:"reconcile"`
-}
-
 func (c volcengine) invoke(ctx context.Context, call server.Call, reconcilable map[string]bool) (json.RawMessage, error) {
 	var callID string
 	if raw := call.Meta[server.MetaCallID]; len(raw) > 0 && json.Unmarshal(raw, &callID) != nil {
@@ -87,17 +86,16 @@ func (c volcengine) invoke(ctx context.Context, call server.Call, reconcilable m
 		credential[key] = []byte(value)
 	}
 
-	preview := call.Meta[server.MetaPreview]
 	if call.Name == reconcileTool {
 		raw := call.Meta[server.MetaReconcile]
 		if len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 			return json.Marshal(Outcome{Status: "unknown"})
 		}
 		var original struct {
-			CallID  string          `json:"callId"`
-			Tool    string          `json:"tool"`
-			Status  string          `json:"status"`
-			Preview json.RawMessage `json:"preview"`
+			CallID    string          `json:"callId"`
+			Tool      string          `json:"tool"`
+			Status    string          `json:"status"`
+			Arguments json.RawMessage `json:"arguments"`
 		}
 		if json.Unmarshal(raw, &original) != nil || original.CallID == "" ||
 			!reconcilable[original.Tool] || callID != "" && callID != original.CallID ||
@@ -107,37 +105,31 @@ func (c volcengine) invoke(ctx context.Context, call server.Call, reconcilable m
 		if original.Status == "succeeded" {
 			return json.Marshal(Outcome{Status: "succeeded"})
 		}
-		ctx, frozen, err := previewContext(ctx, original.Preview)
-		if err != nil {
-			return nil, err
+		var args struct{ Region, InstanceID string }
+		_ = json.Unmarshal(original.Arguments, &args)
+		target := ReconcileTarget{Region: args.Region, InstanceID: args.InstanceID}
+		if original.Tool == "ensure_network" {
+			target.InstanceID = ""
 		}
-		if !validRegion(frozen.Target.Region) || original.Tool != "ensure_network" && frozen.Target.InstanceID == "" {
+		if !reconcileIdentifier.MatchString(target.Region) ||
+			original.Tool != "ensure_network" && !reconcileIdentifier.MatchString(target.InstanceID) {
 			return json.Marshal(Outcome{Status: "unknown"})
 		}
-		outcome, err := c.Reconcile(ctx, &credential, original.Tool, original.CallID)
+		outcome, err := c.Reconcile(WithReconcileTarget(ctx, target), &credential, original.Tool, original.CallID)
 		if err != nil {
 			return nil, err
 		}
 		return json.Marshal(outcome)
 	}
 
-	ctx, _, err := previewContext(ctx, preview)
-	if err != nil {
-		return nil, err
+	var preview struct{}
+	if raw := call.Meta[server.MetaPreview]; len(raw) > 0 && json.Unmarshal(raw, &preview) != nil {
+		return nil, ErrInput
 	}
-	args := call.Arguments
-	return c.Call(ctx, &credential, call.Name, args, callID)
+	return c.Call(ctx, &credential, call.Name, call.Arguments, callID)
 }
 
 func clearCredential(value []byte) { clear(value) }
-
-func previewContext(ctx context.Context, raw json.RawMessage) (context.Context, invocationPreview, error) {
-	var preview invocationPreview
-	if len(raw) > 0 && json.Unmarshal(raw, &preview) != nil {
-		return ctx, preview, ErrInput
-	}
-	return WithReconcileTarget(ctx, preview.Target), preview, nil
-}
 
 type operationCode string
 

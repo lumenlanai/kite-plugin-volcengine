@@ -221,6 +221,7 @@ func TestVolcengineReads(t *testing.T) {
 func TestVolcengineServerTransitions(t *testing.T) {
 	const target = `{"region":"cn-beijing","instanceId":"i-fixture"}`
 	var actions []string
+	instanceGone := false
 	plugin := newFixturePlugin(t, func(req *http.Request) (*http.Response, error) {
 		if req.URL.Host != "open.volcengineapi.com" || req.Method != http.MethodPost || req.ParseForm() != nil {
 			return nil, errors.New("wrong ECS transition transport")
@@ -230,10 +231,19 @@ func TestVolcengineServerTransitions(t *testing.T) {
 		body := `{"Result":{"RequestId":"fixture"}}`
 		switch action {
 		case "DescribeInstances":
-			if req.PostForm.Get("InstanceIds.1") != "i-fixture" {
-				return nil, errors.New("preview queried the wrong instance")
+			if req.PostForm.Get("InstanceIds.1") != "i-fixture" || !strings.Contains(req.Header.Get("Authorization"), "/cn-beijing/ecs/request") {
+				return nil, errors.New("queried the wrong instance or region")
 			}
-			body = `{"Result":{"Instances":[{"InstanceId":"i-fixture","InstanceName":"fixture","InstanceTypeId":"ecs.fixture","ImageId":"image-fixture"}]}}`
+			body = `{"Result":{"Instances":[{"InstanceId":"i-fixture","InstanceName":"fixture","InstanceTypeId":"ecs.fixture","ImageId":"image-fixture","Status":"Running"}]}}`
+			if instanceGone {
+				body = `{"Result":{"Instances":[]}}`
+			}
+		case "DescribeSecurityGroups":
+			if req.PostForm.Get("TagFilters.1.Key") != "kite-call" || req.PostForm.Get("TagFilters.1.Values.1") != "oc_network" ||
+				!strings.Contains(req.Header.Get("Authorization"), "/cn-beijing/vpc/request") {
+				return nil, errors.New("network readback used the wrong tag or region")
+			}
+			body = `{"Result":{"SecurityGroups":[{"SecurityGroupId":"sg-readback","VpcId":"vpc-readback"}]}}`
 		case "StartInstance", "StopInstance":
 			if req.PostForm.Get("InstanceId") != "i-fixture" {
 				return nil, errors.New("transition targeted the wrong instance")
@@ -251,6 +261,26 @@ func TestVolcengineServerTransitions(t *testing.T) {
 	receipt := requireResult(t, callTool(t, plugin, "start_server", target, "oc_start", preview, nil))
 	contains(t, receipt, `"RequestId":"fixture"`)
 	requireCode(t, callTool(t, plugin, "stop_server", target, "oc_stop", nil, nil), "ops_permission_denied")
+	startReadback := map[string]any{
+		"callId": "oc_start", "tool": "start_server", "status": "unknown",
+		"arguments": json.RawMessage(target), "preview": preview,
+	}
+	contains(t, requireResult(t, callTool(t, plugin, "reconcile", "", "oc_start", nil, startReadback)), `"status":"succeeded"`)
+	network := map[string]any{
+		"callId": "oc_network", "tool": "ensure_network", "status": "unknown",
+		"arguments": json.RawMessage(`{"region":"cn-beijing","instanceType":"ecs.fixture"}`),
+	}
+	networkReceipt := requireResult(t, callTool(t, plugin, "reconcile", "", "oc_network", nil, network))
+	contains(t, networkReceipt, `"status":"succeeded"`)
+	contains(t, networkReceipt, `"SecurityGroupID":"sg-readback"`)
+	instanceGone = true
+	release := map[string]any{
+		"callId": "oc_release", "tool": "release_server", "status": "unknown",
+		"arguments": json.RawMessage(target),
+	}
+	contains(t, requireResult(t, callTool(t, plugin, "reconcile", "", "oc_release", nil, release)), `"status":"succeeded"`)
+	release["status"] = "succeeded"
+	contains(t, requireResult(t, callTool(t, plugin, "reconcile", "", "oc_release", nil, release)), `"status":"succeeded"`)
 	settled := map[string]any{"callId": "oc_start", "tool": "start_server", "status": "succeeded"}
 	contains(t, requireResult(t, callTool(t, plugin, "reconcile", "", "oc_start", nil, settled)), `"status":"succeeded"`)
 	for _, tool := range []string{"stop_server", "ensure_network", "start_server", "release_server"} {
@@ -258,11 +288,14 @@ func TestVolcengineServerTransitions(t *testing.T) {
 		if tool == "start_server" {
 			unresolved["preview"] = preview
 		}
+		if tool == "release_server" {
+			unresolved["arguments"] = json.RawMessage(`{"region":"cn-beijing","instanceId":"i/invalid"}`)
+		}
 		otherPreview := json.RawMessage(`{"reconcile":{"region":"cn-beijing","instanceId":"i-fixture"}}`)
 		result := requireResult(t, callTool(t, plugin, "reconcile", target, "oc_pending", otherPreview, unresolved))
 		contains(t, result, `"status":"unknown"`)
 	}
-	if !slices.Equal(actions, []string{"DescribeInstances", "StartInstance", "StopInstance"}) {
+	if !slices.Equal(actions, []string{"DescribeInstances", "StartInstance", "StopInstance", "DescribeInstances", "DescribeSecurityGroups", "DescribeInstances"}) {
 		t.Fatalf("unexpected transition sequence %v", actions)
 	}
 }

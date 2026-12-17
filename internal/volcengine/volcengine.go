@@ -88,7 +88,7 @@ func (v volcengine) Call(ctx context.Context, cred *OpsCredential, tool string, 
 
 func (v volcengine) Reconcile(ctx context.Context, cred *OpsCredential, tool, callID string) (Outcome, error) {
 	target := reconcileTarget(ctx)
-	if tool != "create_server" && target.InstanceID != "" && validRegion(target.Region) {
+	if tool != "create_server" && target.InstanceID != "" && target.Region != "" {
 		instance, err := v.instance(ctx, cred, cloudArgs{Region: target.Region, InstanceID: target.InstanceID})
 		if tool == "release_server" && errors.Is(err, ErrInstanceMissing) ||
 			err == nil && (tool == "start_server" && strings.EqualFold(instance.Status, "running") || tool == "stop_server" && strings.EqualFold(instance.Status, "stopped")) {
@@ -97,7 +97,7 @@ func (v volcengine) Reconcile(ctx context.Context, cred *OpsCredential, tool, ca
 		return Outcome{Status: "unknown"}, err
 	}
 	regions := v.entry.Regions
-	if validRegion(target.Region) {
+	if target.Region != "" {
 		regions = []string{target.Region}
 	}
 	for _, region := range regions {
