@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -24,6 +25,43 @@ func TestVolcengineReads(t *testing.T) {
 	}
 	regions := []string{"cn-beijing", "cn-shanghai", "cn-guangzhou", "cn-hongkong", "ap-southeast-1", "ap-southeast-3"}
 	const zeroInstances = `{"Result":{"Instances":[],"NextToken":""}}`
+
+	for _, interruptedAction := range []string{"ListProjects", "DescribeInstances"} {
+		t.Run("cancel "+interruptedAction+" pagination", func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			started := time.Now()
+			var pages int
+			plugin := newFixturePlugin(t, func(req *http.Request) (*http.Response, error) {
+				deadline, ok := req.Context().Deadline()
+				const budget = 28 * time.Second
+				if !ok || deadline.Before(started.Add(budget)) || deadline.After(time.Now().Add(budget)) {
+					t.Errorf("expected a %s call budget, got deadline %v", budget, deadline)
+				}
+				action := req.URL.Query().Get("Action")
+				body := `{"Result":{"Total":1,"Projects":[{"ProjectName":"default"}]}}`
+				if action == interruptedAction {
+					pages++
+					cancel()
+					if action == "ListProjects" {
+						body = `{"Result":{"Total":2,"Projects":[{"ProjectName":"default"}]}}`
+					} else {
+						body = `{"Result":{"Instances":[{"InstanceId":"i-1"}],"NextToken":"more"}}`
+					}
+				}
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})
+			request := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_resources","arguments":{"kind":"server","region":"cn-beijing"},"_meta":{"credentials":{"access_key_id":"fixture-ak","access_key_secret":"fixture-sk"}}}}`)
+			var reply struct{ Result toolReply }
+			if err := json.Unmarshal(plugin.Handle(ctx, request), &reply); err != nil {
+				t.Fatal(err)
+			}
+			requireCode(t, reply.Result, "ops_outcome_unknown")
+			if pages != 1 {
+				t.Fatalf("fetched %d %s pages, want 1", pages, interruptedAction)
+			}
+		})
+	}
 
 	for _, tc := range []struct {
 		name, badRegion, tool string
@@ -222,6 +260,7 @@ func TestVolcengineServerTransitions(t *testing.T) {
 	const target = `{"region":"cn-beijing","instanceId":"i-fixture"}`
 	var actions []string
 	instanceGone := false
+	var releaseStarted time.Time
 	plugin := newFixturePlugin(t, func(req *http.Request) (*http.Response, error) {
 		if req.URL.Host != "open.volcengineapi.com" || req.Method != http.MethodPost || req.ParseForm() != nil {
 			return nil, errors.New("wrong ECS transition transport")
@@ -250,6 +289,12 @@ func TestVolcengineServerTransitions(t *testing.T) {
 			}
 			if action == "StopInstance" {
 				body = `{"ResponseMetadata":{"Error":{"Code":"AccessDenied","Message":"fixture"}}}`
+			}
+		case "DeleteInstance":
+			deadline, ok := req.Context().Deadline()
+			const budget = 43 * time.Second
+			if !ok || deadline.Before(releaseStarted.Add(budget)) || deadline.After(time.Now().Add(budget)) {
+				t.Errorf("expected a %s release budget, got deadline %v", budget, deadline)
 			}
 		default:
 			return nil, errors.New("unexpected Volcano Engine action " + action)
@@ -298,4 +343,6 @@ func TestVolcengineServerTransitions(t *testing.T) {
 	if !slices.Equal(actions, []string{"DescribeInstances", "StartInstance", "StopInstance", "DescribeInstances", "DescribeSecurityGroups", "DescribeInstances"}) {
 		t.Fatalf("unexpected transition sequence %v", actions)
 	}
+	releaseStarted = time.Now()
+	requireResult(t, callTool(t, plugin, "release_server", target, "oc_release", nil, nil))
 }

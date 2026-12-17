@@ -106,6 +106,7 @@
         },
         "release_server": {
           "server": "volcengine",
+          "timeoutSec": 45,
           "risk": "delete",
           "label": {
             "zh": "释放服务器",

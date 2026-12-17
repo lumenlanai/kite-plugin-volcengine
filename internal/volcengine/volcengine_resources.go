@@ -52,6 +52,9 @@ func (v volcengine) resources(ctx context.Context, cred *OpsCredential, in cloud
 	}
 	view := OpsResources{Status: "ok", Rows: []OpsResource{}, FetchedAt: time.Now().UTC().Format(time.RFC3339)}
 	projects, err := v.volcProjects(ctx, cred)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if err != nil {
 		view.Status = "unreachable"
 		for _, kind := range kinds {
@@ -77,6 +80,9 @@ func (v volcengine) resources(ctx context.Context, cred *OpsCredential, in cloud
 		}
 		view.Total = cursor.Total
 		v.continueVolcResources(ctx, cred, &view, scopes, cursor)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		return json.Marshal(view)
 	}
 
@@ -86,14 +92,22 @@ func (v volcengine) resources(ctx context.Context, cred *OpsCredential, in cloud
 	failures := make([]error, len(scopes))
 	var reads sync.WaitGroup
 	slots := make(chan struct{}, 8)
+schedule:
 	for i, scope := range scopes {
-		slots <- struct{}{}
+		select {
+		case <-ctx.Done():
+			break schedule
+		case slots <- struct{}{}:
+		}
 		reads.Go(func() {
 			defer func() { <-slots }()
 			pages[i], failures[i] = v.countVolcScope(ctx, cred, scope)
 		})
 	}
 	reads.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	for _, kind := range kinds {
 		count := 0
@@ -154,7 +168,6 @@ func appendVolcPage(view *OpsResources, cursor volcResourceCursor, page volcReso
 func (v volcengine) continueVolcResources(ctx context.Context, cred *OpsCredential, view *OpsResources, scopes []volcResourceScope, cursor volcResourceCursor) {
 	for cursor.Scope < len(scopes) && view.Next == "" {
 		if ctx.Err() != nil {
-			view.Status = "unreachable"
 			return
 		}
 		page, err := v.readVolcResourcePage(ctx, cred, scopes[cursor.Scope], cursor.Token)
@@ -172,13 +185,19 @@ func (v volcengine) continueVolcResources(ctx context.Context, cred *OpsCredenti
 }
 
 func (v volcengine) countVolcScope(ctx context.Context, cred *OpsCredential, scope volcResourceScope) (volcResourcePage, error) {
+	if err := ctx.Err(); err != nil {
+		return volcResourcePage{}, err
+	}
 	first, err := v.readVolcResourcePage(ctx, cred, scope, "")
 	if err != nil || scope.kind != "server" {
 		return first, err
 	}
 	seen := map[string]bool{}
 	for token := first.next; token != ""; {
-		if seen[token] || ctx.Err() != nil {
+		if err := ctx.Err(); err != nil {
+			return first, err
+		}
+		if seen[token] {
 			return first, errBadReply
 		}
 		seen[token] = true
@@ -264,6 +283,9 @@ func (v volcengine) readVolcResourcePage(ctx context.Context, cred *OpsCredentia
 func (v volcengine) volcProjects(ctx context.Context, cred *OpsCredential) ([]string, error) {
 	var projects []string
 	for offset := 0; ; {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		var result struct {
 			Total    *int
 			Projects []struct{ ProjectName string }
