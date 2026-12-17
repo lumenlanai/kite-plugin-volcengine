@@ -139,7 +139,7 @@ func (v volcengine) rpcDecode(ctx context.Context, cred *OpsCredential, product,
 		return err
 	}
 	if dest != nil && json.Unmarshal(raw, dest) != nil {
-		return errBadReply
+		return errUncertainOutcome
 	}
 	return nil
 }
@@ -198,7 +198,10 @@ func (v volcengine) rpcRaw(ctx context.Context, cred *OpsCredential, product, re
 		Result json.RawMessage
 	}
 	if json.Unmarshal(raw, &envelope) != nil {
-		return nil, errBadReply
+		if status < 200 || status >= 300 {
+			return nil, &UpstreamError{Status: status}
+		}
+		return nil, errUncertainOutcome
 	}
 	if failure := envelope.ResponseMetadata.Error; failure != nil {
 		return nil, &UpstreamError{Status: status, VendorCode: failure.Code, Reason: failure.Message}

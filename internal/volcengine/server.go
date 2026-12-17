@@ -176,8 +176,6 @@ func failureCode(err error) operationCode {
 		return "mcp_input_invalid"
 	case errors.Is(err, ErrInstanceMissing):
 		return "not_found"
-	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
-		return "ops_outcome_unknown"
 	case errors.As(err, &upstream):
 		switch upstream.VendorCode {
 		case "server_sold_out", "Zone.NotOnSale", "OperationDenied.NoStock", "InsufficientResource", "Insufficient.InstanceCapacity":
@@ -197,6 +195,11 @@ func failureCode(err error) operationCode {
 		if upstream.Status == http.StatusForbidden || upstream.Status == http.StatusUnauthorized {
 			return "ops_permission_denied"
 		}
+		if upstream.Status >= 500 {
+			return "ops_outcome_unknown"
+		}
+	case errors.Is(err, errUncertainOutcome), errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+		return "ops_outcome_unknown"
 	}
 	return "ops_upstream_rejected"
 }

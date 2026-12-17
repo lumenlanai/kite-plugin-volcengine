@@ -6,11 +6,13 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -345,4 +347,37 @@ func TestVolcengineServerTransitions(t *testing.T) {
 	}
 	releaseStarted = time.Now()
 	requireResult(t, callTool(t, plugin, "release_server", target, "oc_release", nil, nil))
+
+	for _, tc := range []struct {
+		name, body, code string
+		status           int
+	}{
+		{"503", `{"ResponseMetadata":{"Error":{"Code":"InternalError"}}}`, "ops_outcome_unknown", http.StatusServiceUnavailable},
+		{"truncated JSON", `{"Result":`, "ops_outcome_unknown", http.StatusOK},
+		{"incomplete body", "", "ops_outcome_unknown", http.StatusOK},
+		{"oversized body", strings.Repeat(" ", 1<<20) + "{}", "ops_outcome_unknown", http.StatusOK},
+		{"connection interrupted", "", "ops_outcome_unknown", 0},
+		{"mapped 4xx", `{"ResponseMetadata":{"Error":{"Code":"AccessDenied"}}}`, "ops_permission_denied", http.StatusBadRequest},
+		{"mapped 503", `{"ResponseMetadata":{"Error":{"Code":"AccessDenied"}}}`, "ops_permission_denied", http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plugin, err := newPlugin(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Query().Get("Action") != "StopInstance" {
+					t.Fatal("expected a stop request")
+				}
+				if tc.status == 0 {
+					return nil, &url.Error{Op: "Post", Err: io.ErrUnexpectedEOF}
+				}
+				var body io.Reader = strings.NewReader(tc.body)
+				if tc.name == "incomplete body" {
+					body = iotest.ErrReader(io.ErrUnexpectedEOF)
+				}
+				return &http.Response{StatusCode: tc.status, Body: io.NopCloser(body)}, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			requireCode(t, callTool(t, plugin, "stop_server", target, "oc_stop", nil, nil), tc.code)
+		})
+	}
 }
