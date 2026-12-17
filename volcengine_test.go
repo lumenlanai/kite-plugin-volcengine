@@ -251,6 +251,17 @@ func TestVolcengineServerTransitions(t *testing.T) {
 	receipt := requireResult(t, callTool(t, plugin, "start_server", target, "oc_start", preview, nil))
 	contains(t, receipt, `"RequestId":"fixture"`)
 	requireCode(t, callTool(t, plugin, "stop_server", target, "oc_stop", nil, nil), "ops_permission_denied")
+	settled := map[string]any{"callId": "oc_start", "tool": "start_server", "status": "succeeded"}
+	contains(t, requireResult(t, callTool(t, plugin, "reconcile", "", "oc_start", nil, settled)), `"status":"succeeded"`)
+	for _, tool := range []string{"stop_server", "ensure_network", "start_server", "release_server"} {
+		unresolved := map[string]any{"callId": "oc_pending", "tool": tool, "status": "unknown"}
+		if tool == "start_server" {
+			unresolved["preview"] = preview
+		}
+		otherPreview := json.RawMessage(`{"reconcile":{"region":"cn-beijing","instanceId":"i-fixture"}}`)
+		result := requireResult(t, callTool(t, plugin, "reconcile", target, "oc_pending", otherPreview, unresolved))
+		contains(t, result, `"status":"unknown"`)
+	}
 	if !slices.Equal(actions, []string{"DescribeInstances", "StartInstance", "StopInstance"}) {
 		t.Fatalf("unexpected transition sequence %v", actions)
 	}
