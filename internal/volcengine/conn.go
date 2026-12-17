@@ -10,6 +10,7 @@ import (
 	"errors"
 	"io"
 	"math/big"
+	"net"
 	"net/http"
 	"net/netip"
 	"slices"
@@ -104,8 +105,7 @@ func (tr transport) request(req *http.Request, credential *OpsCredential) (int, 
 	}
 	resp, err := tr.do(req)
 	if err != nil {
-		// Transport errors may include details from the original request.
-		return 0, nil, errUncertainOutcome
+		return 0, nil, upstreamRequestError(err)
 	}
 	defer resp.Body.Close()
 	status := resp.StatusCode
@@ -116,7 +116,7 @@ func (tr transport) request(req *http.Request, credential *OpsCredential) (int, 
 		if !success {
 			return status, []byte("{}"), nil
 		}
-		return status, nil, errUncertainOutcome
+		return status, nil, upstreamRequestError(err)
 	}
 	if status == http.StatusNoContent || status == http.StatusResetContent {
 		return status, []byte("{}"), nil
@@ -126,6 +126,19 @@ func (tr transport) request(req *http.Request, credential *OpsCredential) (int, 
 		return status, []byte("{}"), nil
 	}
 	return status, clean, err
+}
+
+func upstreamRequestError(err error) error {
+	// Keep the interruption cause without exposing details of the request.
+	var networkError net.Error
+	switch {
+	case errors.Is(err, context.Canceled):
+		return context.Canceled
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &networkError) && networkError.Timeout():
+		return context.DeadlineExceeded
+	default:
+		return errUncertainOutcome
+	}
 }
 
 func decodeArgs(raw json.RawMessage, dest any) error {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -14,6 +15,8 @@ import (
 	"testing"
 	"testing/iotest"
 	"time"
+
+	"github.com/lumenlanai/kite/pluginsdk/server"
 )
 
 func TestVolcengineReads(t *testing.T) {
@@ -28,13 +31,22 @@ func TestVolcengineReads(t *testing.T) {
 	regions := []string{"cn-beijing", "cn-shanghai", "cn-guangzhou", "cn-hongkong", "ap-southeast-1", "ap-southeast-3"}
 	const zeroInstances = `{"Result":{"Instances":[],"NextToken":""}}`
 
-	for _, interruptedAction := range []string{"ListProjects", "DescribeInstances"} {
-		t.Run("cancel "+interruptedAction+" pagination", func(t *testing.T) {
+	for _, tc := range []struct {
+		name, action string
+		timeout      error
+		wantPages    int
+	}{
+		{"cancel ListProjects pagination", "ListProjects", nil, 1},
+		{"cancel DescribeInstances pagination", "DescribeInstances", nil, 1},
+		{"ListProjects request timeout", "ListProjects", context.DeadlineExceeded, 2},
+		{"DescribeInstances request timeout", "DescribeInstances", os.ErrDeadlineExceeded, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			started := time.Now()
 			var pages int
-			plugin := newFixturePlugin(t, func(req *http.Request) (*http.Response, error) {
+			plugin, err := newPlugin(func(req *http.Request) (*http.Response, error) {
 				deadline, ok := req.Context().Deadline()
 				const budget = 28 * time.Second
 				if !ok || deadline.Before(started.Add(budget)) || deadline.After(time.Now().Add(budget)) {
@@ -42,9 +54,14 @@ func TestVolcengineReads(t *testing.T) {
 				}
 				action := req.URL.Query().Get("Action")
 				body := `{"Result":{"Total":1,"Projects":[{"ProjectName":"default"}]}}`
-				if action == interruptedAction {
+				if action == tc.action {
 					pages++
-					cancel()
+					if tc.timeout != nil && pages == 2 {
+						return nil, &url.Error{Op: req.Method, Err: tc.timeout}
+					}
+					if tc.timeout == nil {
+						cancel()
+					}
 					if action == "ListProjects" {
 						body = `{"Result":{"Total":2,"Projects":[{"ProjectName":"default"}]}}`
 					} else {
@@ -53,14 +70,21 @@ func TestVolcengineReads(t *testing.T) {
 				}
 				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 			})
-			request := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_resources","arguments":{"kind":"server","region":"cn-beijing"},"_meta":{"credentials":{"access_key_id":"fixture-ak","access_key_secret":"fixture-sk"}}}}`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			const requestJSON = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+				"name":"list_resources","arguments":{"kind":"server","region":"cn-beijing"},
+				"_meta":{%q:{"access_key_id":"fixture-ak","access_key_secret":"fixture-sk"}}
+			}}`
+			request := []byte(fmt.Sprintf(requestJSON, server.MetaCredentials))
 			var reply struct{ Result toolReply }
 			if err := json.Unmarshal(plugin.Handle(ctx, request), &reply); err != nil {
 				t.Fatal(err)
 			}
 			requireCode(t, reply.Result, "ops_outcome_unknown")
-			if pages != 1 {
-				t.Fatalf("fetched %d %s pages, want 1", pages, interruptedAction)
+			if pages != tc.wantPages {
+				t.Fatalf("requested %d %s pages, want %d", pages, tc.action, tc.wantPages)
 			}
 		})
 	}

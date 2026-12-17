@@ -56,6 +56,9 @@ func (v volcengine) resources(ctx context.Context, cred *OpsCredential, in cloud
 		return nil, ctx.Err()
 	}
 	if err != nil {
+		if paginationInterrupted(err) {
+			return nil, err
+		}
 		view.Status = "unreachable"
 		for _, kind := range kinds {
 			view.Kinds = append(view.Kinds, OpsKindCount{Kind: kind, Status: "unreachable"})
@@ -79,8 +82,7 @@ func (v volcengine) resources(ctx context.Context, cred *OpsCredential, in cloud
 			return nil, ErrInput
 		}
 		view.Total = cursor.Total
-		v.continueVolcResources(ctx, cred, &view, scopes, cursor)
-		if err := ctx.Err(); err != nil {
+		if err := v.continueVolcResources(ctx, cred, &view, scopes, cursor); err != nil {
 			return nil, err
 		}
 		return json.Marshal(view)
@@ -119,6 +121,9 @@ schedule:
 			if failures[i] == nil {
 				count += pages[i].total
 				continue
+			}
+			if paginationInterrupted(failures[i]) {
+				return nil, failures[i]
 			}
 			var upstream *UpstreamError
 			if kind == "snapshot" && errors.As(failures[i], &upstream) && upstream.VendorCode == "SnapshotServiceNonactivated" {
@@ -165,13 +170,20 @@ func appendVolcPage(view *OpsResources, cursor volcResourceCursor, page volcReso
 	}
 }
 
-func (v volcengine) continueVolcResources(ctx context.Context, cred *OpsCredential, view *OpsResources, scopes []volcResourceScope, cursor volcResourceCursor) {
+func paginationInterrupted(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
+func (v volcengine) continueVolcResources(ctx context.Context, cred *OpsCredential, view *OpsResources, scopes []volcResourceScope, cursor volcResourceCursor) error {
 	for cursor.Scope < len(scopes) && view.Next == "" {
-		if ctx.Err() != nil {
-			return
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		page, err := v.readVolcResourcePage(ctx, cred, scopes[cursor.Scope], cursor.Token)
 		if err != nil {
+			if paginationInterrupted(err) {
+				return err
+			}
 			var upstream *UpstreamError
 			if scopes[cursor.Scope].kind != "snapshot" || !errors.As(err, &upstream) || upstream.VendorCode != "SnapshotServiceNonactivated" {
 				view.Status = "unreachable"
@@ -182,6 +194,7 @@ func (v volcengine) continueVolcResources(ctx context.Context, cred *OpsCredenti
 		cursor.Scope++
 		cursor.Token, cursor.Skip = "", 0
 	}
+	return ctx.Err()
 }
 
 func (v volcengine) countVolcScope(ctx context.Context, cred *OpsCredential, scope volcResourceScope) (volcResourcePage, error) {
