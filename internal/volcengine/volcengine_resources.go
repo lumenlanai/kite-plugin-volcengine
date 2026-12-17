@@ -9,9 +9,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
-
-	"golang.org/x/sync/errgroup"
 )
 
 const volcPageSize = 50
@@ -85,15 +84,16 @@ func (v volcengine) resources(ctx context.Context, cred *OpsCredential, in cloud
 	// token instead of a total, so count its remaining pages without retaining them.
 	pages := make([]volcResourcePage, len(scopes))
 	failures := make([]error, len(scopes))
-	var reads errgroup.Group
-	reads.SetLimit(8)
+	var reads sync.WaitGroup
+	slots := make(chan struct{}, 8)
 	for i, scope := range scopes {
-		reads.Go(func() error {
+		slots <- struct{}{}
+		reads.Go(func() {
+			defer func() { <-slots }()
 			pages[i], failures[i] = v.countVolcScope(ctx, cred, scope)
-			return nil
 		})
 	}
-	_ = reads.Wait()
+	reads.Wait()
 
 	for _, kind := range kinds {
 		count := 0
