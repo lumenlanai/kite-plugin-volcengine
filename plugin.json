@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "volcengine",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Servers, networks and billing",
   "author": {
     "name": "Lumenlan"
@@ -10,7 +10,7 @@
   "repository": "https://github.com/lumenlanai/kite-plugin-volcengine",
   "extensions": {
     "com.lumenlan.kite": {
-      "protocol": "1.0",
+      "protocol": "1.1",
       "toolPrefix": "volcengine",
       "displayName": {
         "zh": "火山引擎",
@@ -69,6 +69,16 @@
           "reconcilable": true
         },
         "stop_server": {
+          "resourceAction": {
+            "action": "stop",
+            "kinds": [
+              "server"
+            ],
+            "arguments": {
+              "instanceId": "$id",
+              "region": "$region"
+            }
+          },
           "server": "volcengine",
           "risk": "write",
           "label": {
@@ -86,6 +96,16 @@
           }
         },
         "start_server": {
+          "resourceAction": {
+            "action": "start",
+            "kinds": [
+              "server"
+            ],
+            "arguments": {
+              "instanceId": "$id",
+              "region": "$region"
+            }
+          },
           "server": "volcengine",
           "risk": "cost",
           "label": {
@@ -105,6 +125,16 @@
           "role": "release_preview"
         },
         "release_server": {
+          "resourceAction": {
+            "action": "release",
+            "kinds": [
+              "server"
+            ],
+            "arguments": {
+              "instanceId": "$id",
+              "region": "$region"
+            }
+          },
           "server": "volcengine",
           "timeoutSec": 45,
           "risk": "delete",
