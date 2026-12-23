@@ -184,7 +184,9 @@ func failureCode(err error) operationCode {
 			return "server_insufficient_balance"
 		case "QuotaExceeded", "QuotaExceeded.Instance", "QuotaExceeded.InstanceType", "QuotaExceeded.MaximumEipInterfaceLimit":
 			return "server_quota_exceeded"
-		case "AccessDenied", "InvalidAccessKey", "SignatureDoesNotMatch", "OperationDenied.AccountWeakVerified":
+		case "InvalidAccessKey", "SignatureDoesNotMatch", "InvalidCredential":
+			return "credential_rejected"
+		case "AccessDenied", "OperationDenied.AccountWeakVerified":
 			return "ops_permission_denied"
 		case "server_billing_unknown", "ops_readback_mismatch":
 			return operationCode(upstream.VendorCode)
@@ -192,7 +194,7 @@ func failureCode(err error) operationCode {
 			"OperationDenied.PrePaid", "InvalidInstance.DeletionProtection", "InvalidInstanceChargeType.NotSupport":
 			return "server_release_blocked"
 		}
-		if upstream.Status == http.StatusForbidden || upstream.Status == http.StatusUnauthorized {
+		if upstream.Status == http.StatusForbidden {
 			return "ops_permission_denied"
 		}
 		if upstream.Status >= 500 {

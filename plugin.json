@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "volcengine",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Servers, networks and billing",
   "author": {
     "name": "Lumenlan"
@@ -10,7 +10,7 @@
   "repository": "https://github.com/lumenlanai/kite-plugin-volcengine",
   "extensions": {
     "com.lumenlan.kite": {
-      "protocol": "1.1",
+      "protocol": "1.2",
       "toolPrefix": "volcengine",
       "displayName": {
         "zh": "火山引擎",
@@ -157,35 +157,98 @@
         }
       },
       "reconcileTool": "reconcile",
-      "credentials": {
-        "type": "access_key",
-        "fields": [
-          {
-            "key": "access_key_id",
-            "label": {
-              "zh": "AccessKey ID",
-              "en": "AccessKey ID"
-            },
-            "secret": false,
-            "vaultField": "access_key_id"
-          },
-          {
-            "key": "access_key_secret",
-            "label": {
-              "zh": "AccessKey Secret",
-              "en": "AccessKey Secret"
-            },
-            "secret": true,
-            "vaultField": "secret"
+      "connect": {
+        "site": {
+          "id": "volcengine",
+          "name": {
+            "zh": "火山引擎",
+            "en": "Volcano Engine"
           }
-        ],
-        "help": {
-          "zh": "使用单独的运维子账号，按要用的功能授权。",
-          "en": "Use a dedicated sub-account with permissions for the operations you need."
         },
-        "policyHint": [
-          "ECSFullAccess",
-          "BillingCenterReadOnlyAccess"
+        "methods": [
+          {
+            "id": "access_key",
+            "type": "secret",
+            "label": {
+              "zh": "访问密钥",
+              "en": "AccessKey"
+            },
+            "help": {
+              "zh": "填子用户的访问密钥，不要用主账号的。",
+              "en": "Enter a sub-user’s key, not your main account’s."
+            },
+            "guide": {
+              "ways": [
+                {
+                  "title": {
+                    "zh": "手动",
+                    "en": "By hand"
+                  },
+                  "steps": [
+                    {
+                      "text": {
+                        "zh": "用主账号，或能管理子用户的账号，打开火山引擎的用户管理页，点「新建用户」，名字填 kite-ops。",
+                        "en": "Open the Volcano Engine user page with your main account, or one that can manage users, and create a user named kite-ops."
+                      },
+                      "link": {
+                        "label": {
+                          "zh": "打开用户管理",
+                          "en": "Open users"
+                        },
+                        "url": "https://console.volcengine.com/iam/identitymanage/user"
+                      }
+                    },
+                    {
+                      "text": {
+                        "zh": "进这个用户的详情，在「权限」页添加下面 2 项系统策略，作用范围选全局。",
+                        "en": "Open the user’s details and, under its permissions, add these 2 system policies with global scope."
+                      },
+                      "code": {
+                        "zh": "ECSFullAccess\nBillingCenterReadOnlyAccess",
+                        "en": "ECSFullAccess\nBillingCenterReadOnlyAccess"
+                      }
+                    },
+                    {
+                      "text": {
+                        "zh": "在「密钥」页点「创建密钥」，把 Access Key ID 和 Secret Access Key 当场填到这个页面。",
+                        "en": "On the Key tab, create a key and enter the Access Key ID and Secret Access Key on this page right away."
+                      }
+                    },
+                    {
+                      "text": {
+                        "zh": "这两项不要截图外传，也不要贴给智能体。",
+                        "en": "Don’t share a screenshot of them or paste them to an agent."
+                      }
+                    }
+                  ]
+                }
+              ]
+            },
+            "credentialType": "access_key",
+            "fields": [
+              {
+                "key": "access_key_id",
+                "label": {
+                  "zh": "AccessKey ID",
+                  "en": "AccessKey ID"
+                },
+                "secret": false,
+                "vaultField": "access_key_id"
+              },
+              {
+                "key": "access_key_secret",
+                "label": {
+                  "zh": "AccessKey Secret",
+                  "en": "AccessKey Secret"
+                },
+                "secret": true,
+                "vaultField": "secret"
+              }
+            ],
+            "delivery": {
+              "mode": "handoff"
+            }
+          }
         ]
       }
     }

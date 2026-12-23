@@ -5,15 +5,17 @@
 在云鸢里查看火山引擎账户、账单、云服务器、磁盘、快照和网络。支持启动、
 停止、释放实例及准备网络。需要确认的操作由云鸢发起确认。
 
-## 凭据和权限
+## 连接火山引擎账号
 
-使用专用 IAM 子账号的 AccessKey ID 和 AccessKey Secret，并按使用的工具
-授权。目录推荐账单读取 `BillingCenterReadOnlyAccess` 和实例管理
-`ECSFullAccess`。查看资源与管理网络还可能需要列举项目、读取 EBS 磁盘
-和快照，以及管理 VPC 的权限。
+在云鸢里安装插件，填专用 IAM 子用户的 AccessKey ID 和 AccessKey Secret，
+不要用主账号的。页面上的「查看教程」有逐步说明。下面两项系统策略一次加全：
 
-在云鸢中接入凭据。云鸢每次调用时通过 MCP 元数据把两个字段交给本机
-stdio 进程。
+| 系统策略 | 用途 |
+| --- | --- |
+| `ECSFullAccess` | 实例、磁盘、快照和网络 |
+| `BillingCenterReadOnlyAccess` | 余额和账单 |
+
+火山引擎的请求要用密钥签名，所以云鸢每次调用时把密钥交给插件。
 
 ## 构建与打包
 
