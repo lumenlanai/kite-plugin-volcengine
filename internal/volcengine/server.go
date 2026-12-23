@@ -111,7 +111,7 @@ func (c volcengine) invoke(ctx context.Context, call server.Call, reconcilable m
 	for _, key := range []string{"access_key_id", "access_key_secret"} {
 		var value string
 		if json.Unmarshal(credentials[key], &value) != nil || value == "" {
-			return nil, operationCode("ops_permission_denied")
+			return nil, ErrInput
 		}
 		credential[key] = []byte(value)
 	}
