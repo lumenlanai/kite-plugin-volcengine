@@ -210,7 +210,7 @@
                     },
                     {
                       "text": {
-                        "zh": "在「密钥」页点「创建密钥」，把 Access Key ID 和 Secret Access Key 当场填到这个页面。",
+                        "zh": "在「密钥」页创建密钥，把 Access Key ID 和 Secret Access Key 当场填到这个页面。",
                         "en": "On the Key tab, create a key and enter the Access Key ID and Secret Access Key on this page right away."
                       }
                     },
