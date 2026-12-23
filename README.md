@@ -7,16 +7,19 @@ instances, disks, snapshots and networks. Manage supported ECS and VPC
 operations, including starting, stopping and releasing instances and preparing
 their networks. Kite handles approvals for these operations.
 
-## Credentials
+## Connect a Volcano Engine account
 
-Use a dedicated IAM sub-account with an AccessKey ID and AccessKey Secret.
-Grant permissions for the tools you will use. The catalog lists
-`BillingCenterReadOnlyAccess` for billing and `ECSFullAccess` for ECS.
-Resource and network operations can also require permission to list projects,
-read EBS disks or snapshots, and manage VPC resources.
+In Kite, install the plugin and enter the AccessKey ID and AccessKey Secret of a
+dedicated IAM sub-user, not of your main account. "View the guide" on that page
+walks you through it. Grant both system policies at once:
 
-Bind the credentials in Kite. The host supplies the two fields to the stdio
-process for each call through MCP metadata.
+| Policy | Used for |
+| --- | --- |
+| `ECSFullAccess` | Instances, disks, snapshots and networks |
+| `BillingCenterReadOnlyAccess` | Balance and bills |
+
+Volcano Engine requests are signed with the key, so Kite hands it to the plugin
+for each call.
 
 ## Build and package
 
