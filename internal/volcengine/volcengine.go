@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"slices"
 	"strconv"
@@ -16,6 +15,22 @@ import (
 )
 
 type volcengine struct{ transport }
+
+type frozenPreview struct {
+	present bool
+	spec    *cloudQuoteSpec
+}
+
+type frozenPreviewKey struct{}
+
+func withFrozenPreview(ctx context.Context, preview frozenPreview) context.Context {
+	return context.WithValue(ctx, frozenPreviewKey{}, preview)
+}
+
+func frozenPreviewFromContext(ctx context.Context) frozenPreview {
+	preview, _ := ctx.Value(frozenPreviewKey{}).(frozenPreview)
+	return preview
+}
 
 type volcInstance struct {
 	InstanceId, InstanceName, InstanceTypeId, ImageId, ZoneId, Status string
@@ -34,7 +49,19 @@ type volcInstances struct {
 func (v volcengine) Call(ctx context.Context, cred *OpsCredential, tool string, args json.RawMessage, callID string) (json.RawMessage, error) {
 	var input cloudArgs
 	if err := decodeArgs(args, &input); err != nil {
+		if tool == "ensure_network" || tool == "preview_ensure_network" {
+			if fieldErr := validateEnsureNetworkRawArgs(args); fieldErr != nil {
+				return nil, fieldErr
+			}
+		}
 		return nil, err
+	}
+	if tool == "ensure_network" || tool == "preview_ensure_network" {
+		prepared, err := prepareEnsureNetworkInput(input)
+		if err != nil {
+			return nil, err
+		}
+		input = prepared
 	}
 	if input.Region == "" && tool != "list_resources" {
 		input.Region = "cn-beijing"
@@ -60,7 +87,15 @@ func (v volcengine) Call(ctx context.Context, cred *OpsCredential, tool string, 
 			Summary: LocalText{ZH: text("zh", "ops.preview.price_on_volcengine", nil), EN: text("en", "ops.preview.price_on_volcengine", nil)},
 			Lines:   []LocalText{{ZH: config, EN: config}},
 		})
+	case "preview_ensure_network":
+		return networkPreview(input)
 	case "ensure_network":
+		if preview := frozenPreviewFromContext(ctx); preview.present {
+			if preview.spec == nil || preview.spec.Region != input.Region || preview.spec.Zone != input.Zone ||
+				!slices.Equal(preview.spec.SSHCIDRs, input.SSHCIDRs) {
+				return nil, ErrPreviewStale
+			}
+		}
 		network, err := v.ensureNetwork(ctx, cred, input, callID)
 		if err != nil {
 			return nil, err
@@ -455,14 +490,13 @@ func (v volcengine) networkList(ctx context.Context, cred *OpsCredential, region
 }
 
 func (v volcengine) ensureNetwork(ctx context.Context, cred *OpsCredential, in cloudArgs, callID string) (network cloudNetwork, failure error) {
-	if callID == "" || len(in.SSHCIDRs) == 0 {
-		return network, ErrInput
+	cidrs, err := normalizeSSHCIDRs(in.SSHCIDRs)
+	if err != nil {
+		return network, err
 	}
-	for _, cidr := range in.SSHCIDRs {
-		prefix, err := netip.ParsePrefix(cidr)
-		if err != nil || prefix.Bits() == 0 {
-			return network, ErrInput
-		}
+	in.SSHCIDRs = cidrs
+	if callID == "" {
+		return network, ErrInput
 	}
 	defer func() {
 		if failure != nil {

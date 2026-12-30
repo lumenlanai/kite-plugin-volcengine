@@ -329,6 +329,8 @@ func TestVolcengineServerTransitions(t *testing.T) {
 	})
 	preview := requireResult(t, callTool(t, plugin, "preview_start_server", target, "oc_start", nil, nil))
 	contains(t, preview, "fixture · ecs.fixture · cn-beijing")
+	contains(t, preview, "以火山引擎页面为准")
+	contains(t, preview, "Check the price in Volcano Engine")
 	receipt := requireResult(t, callTool(t, plugin, "start_server", target, "oc_start", preview, nil))
 	contains(t, receipt, `"RequestId":"fixture"`)
 	requireCode(t, callTool(t, plugin, "stop_server", target, "oc_stop", nil, nil), "ops_permission_denied")
@@ -403,5 +405,237 @@ func TestVolcengineServerTransitions(t *testing.T) {
 			}
 			requireCode(t, callTool(t, plugin, "stop_server", target, "oc_stop", nil, nil), tc.code)
 		})
+	}
+}
+
+func replyText(t *testing.T, reply toolReply) string {
+	t.Helper()
+	var response struct {
+		Result struct {
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(reply.Raw, &response); err != nil {
+		t.Fatal(err)
+	}
+	parts := make([]string, 0, len(response.Result.Content))
+	for _, item := range response.Result.Content {
+		parts = append(parts, item.Text)
+	}
+	return strings.Join(parts, "\n")
+}
+
+func TestEnsureNetworkSSHCIDRs(t *testing.T) {
+	var actions, cidrs []string
+	plugin := newFixturePlugin(t, func(req *http.Request) (*http.Response, error) {
+		if err := req.ParseForm(); err != nil {
+			return nil, err
+		}
+		action := req.URL.Query().Get("Action")
+		actions = append(actions, action)
+		body := ""
+		switch action {
+		case "DescribeSubnets":
+			body = `{"Result":{"Subnets":[{"SubnetId":"subnet-fixture","VpcId":"vpc-fixture","ZoneId":"cn-beijing-a","IsDefault":true}]}}`
+		case "CreateSecurityGroup":
+			body = `{"Result":{"SecurityGroupId":"sg-fixture"}}`
+		case "AuthorizeSecurityGroupIngress":
+			if req.PostForm.Get("SecurityGroupId") != "sg-fixture" || req.PostForm.Get("Protocol") != "tcp" ||
+				req.PostForm.Get("PortStart") != "22" || req.PostForm.Get("PortEnd") != "22" || req.PostForm.Get("Policy") != "accept" {
+				return nil, errors.New("invalid SSH ingress rule")
+			}
+			cidrs = append(cidrs, req.PostForm.Get("CidrIp"))
+			body = `{"Result":{}}`
+		default:
+			return nil, fmt.Errorf("unexpected Volcano Engine action %s", action)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	args := `{"region":"cn-beijing","zone":"cn-beijing-a","instanceType":"ecs.g3i.large","sshCidrs":["2001:DB8:0:0::1/64"," 203.0.113.10/24 ","2001:db8::1/64","203.0.113.10/24","198.51.100.7/32"]}`
+	raw := requireResult(t, callTool(t, plugin, "ensure_network", args, "oc_network_ok", nil, nil))
+	contains(t, raw, `"SecurityGroupID":"sg-fixture"`)
+	if want := []string{"198.51.100.7/32", "2001:db8::/64", "203.0.113.0/24"}; !slices.Equal(cidrs, want) {
+		t.Fatalf("AuthorizeSecurityGroupIngress CidrIp = %v, want %v", cidrs, want)
+	}
+	if want := []string{"DescribeSubnets", "CreateSecurityGroup", "AuthorizeSecurityGroupIngress", "AuthorizeSecurityGroupIngress", "AuthorizeSecurityGroupIngress"}; !slices.Equal(actions, want) {
+		t.Fatalf("unexpected VPC call sequence %v, want %v", actions, want)
+	}
+
+	for _, tc := range []struct {
+		name, args, wantText, wantField string
+	}{
+		{"missing sshCidrs", `{"region":"cn-beijing","instanceType":"ecs.g3i.large"}`, "缺少 sshCidrs", "sshCidrs"},
+		{"empty sshCidrs", `{"region":"cn-beijing","instanceType":"ecs.g3i.large","sshCidrs":[]}`, "缺少 sshCidrs", "sshCidrs"},
+		{"null sshCidrs", `{"region":"cn-beijing","instanceType":"ecs.g3i.large","sshCidrs":null}`, "缺少 sshCidrs", "sshCidrs"},
+		{"invalid CIDR", `{"region":"cn-beijing","instanceType":"ecs.g3i.large","sshCidrs":["not-a-cidr"]}`, "无效的 CIDR", "sshCidrs"},
+		{"blank CIDR", `{"region":"cn-beijing","instanceType":"ecs.g3i.large","sshCidrs":["   "]}`, "无效的 CIDR", "sshCidrs"},
+		{"IPv6 zone", `{"region":"cn-beijing","instanceType":"ecs.g3i.large","sshCidrs":["fe80::1%eth0/64"]}`, "无效的 CIDR", "sshCidrs"},
+		{"non-string element", `{"region":"cn-beijing","instanceType":"ecs.g3i.large","sshCidrs":["203.0.113.10/32",123]}`, "无效的 CIDR", "sshCidrs"},
+		{"wrong type", `{"region":"cn-beijing","instanceType":"ecs.g3i.large","sshCidrs":"203.0.113.10/32"}`, "无效的 CIDR", "sshCidrs"},
+		{"IPv4 /0", `{"region":"cn-beijing","instanceType":"ecs.g3i.large","sshCidrs":["0.0.0.0/0"]}`, "拒绝对全网开放", "sshCidrs"},
+		{"IPv6 /0", `{"region":"cn-beijing","instanceType":"ecs.g3i.large","sshCidrs":["::/0"]}`, "拒绝对全网开放", "sshCidrs"},
+		{"split IPv4 /1", `{"region":"cn-beijing","instanceType":"ecs.g3i.large","sshCidrs":["0.0.0.0/1","128.0.0.0/1"]}`, "拒绝对全网开放", "sshCidrs"},
+		{"split IPv6 /1", `{"region":"cn-beijing","instanceType":"ecs.g3i.large","sshCidrs":["::/1","8000::/1"]}`, "拒绝对全网开放", "sshCidrs"},
+		{"four IPv4 /2", `{"region":"cn-beijing","instanceType":"ecs.g3i.large","sshCidrs":["0.0.0.0/2","64.0.0.0/2","128.0.0.0/2","192.0.0.0/2"]}`, "拒绝对全网开放", "sshCidrs"},
+		{"missing region", `{"instanceType":"ecs.g3i.large","sshCidrs":["203.0.113.10/32"]}`, "region", "region"},
+		{"missing instanceType", `{"region":"cn-beijing","sshCidrs":["203.0.113.10/32"]}`, "instanceType", "instanceType"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			plugin := newFixturePlugin(t, func(req *http.Request) (*http.Response, error) {
+				calls++
+				return nil, fmt.Errorf("unexpected upstream call %s", req.URL.Query().Get("Action"))
+			})
+			reply := callTool(t, plugin, "ensure_network", tc.args, "oc_invalid", nil, nil)
+			if !reply.IsError || reply.Code() != "mcp_input_invalid" {
+				t.Fatalf("expected mcp_input_invalid, got %s", reply.Content)
+			}
+			var detail struct{ Code, Field string }
+			if err := json.Unmarshal(reply.Content, &detail); err != nil {
+				t.Fatal(err)
+			}
+			if detail.Code != "mcp_input_invalid" || detail.Field != tc.wantField {
+				t.Fatalf("structuredContent = %s, want code mcp_input_invalid and field %s", reply.Content, tc.wantField)
+			}
+			text := replyText(t, reply)
+			if text == "" || text == "mcp_input_invalid" || !strings.Contains(text, tc.wantText) {
+				t.Fatalf("error text = %q, want explanation containing %q", text, tc.wantText)
+			}
+			if calls != 0 {
+				t.Fatalf("invalid input made %d upstream calls, want 0", calls)
+			}
+		})
+	}
+}
+
+func TestPreviewEnsureNetworkAndFrozenCheck(t *testing.T) {
+	var actions, cidrs []string
+	plugin := newFixturePlugin(t, func(req *http.Request) (*http.Response, error) {
+		action := req.URL.Query().Get("Action")
+		if err := req.ParseForm(); err != nil {
+			return nil, err
+		}
+		actions = append(actions, action)
+		body := ""
+		switch action {
+		case "DescribeSubnets":
+			body = `{"Result":{"Subnets":[{"SubnetId":"subnet-fixture","VpcId":"vpc-fixture","ZoneId":"cn-beijing-a","IsDefault":true}]}}`
+		case "CreateSecurityGroup":
+			body = `{"Result":{"SecurityGroupId":"sg-fixture"}}`
+		case "AuthorizeSecurityGroupIngress":
+			cidrs = append(cidrs, req.PostForm.Get("CidrIp"))
+			body = `{"Result":{}}`
+		default:
+			return nil, fmt.Errorf("unexpected Volcano Engine action %s", action)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	args := `{"region":"cn-beijing","zone":"cn-beijing-a","instanceType":"ecs.g3i.large","sshCidrs":["203.0.113.10/24","2001:DB8::1/64"]}`
+	preview := requireResult(t, callTool(t, plugin, "preview_ensure_network", args, "", nil, nil))
+	if len(actions) != 0 {
+		t.Fatalf("preview_ensure_network called upstream: %v", actions)
+	}
+	var got struct {
+		Summary struct {
+			ZH string `json:"zh"`
+			EN string `json:"en"`
+		} `json:"summary"`
+		Lines []struct {
+			ZH string `json:"zh"`
+			EN string `json:"en"`
+		} `json:"lines"`
+		HashFields json.RawMessage `json:"hashFields"`
+		Spec       struct {
+			Region   string   `json:"region"`
+			Zone     string   `json:"zone"`
+			SSHCIDRs []string `json:"sshCidrs"`
+		} `json:"spec"`
+	}
+	if err := json.Unmarshal(preview, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Summary.ZH != "准备网络（放开 SSH 22 端口）" || got.Summary.EN != "Prepare network (open SSH port 22)" {
+		t.Fatalf("unexpected summary: %+v", got.Summary)
+	}
+	if len(got.Lines) != 2 ||
+		got.Lines[0].ZH != "cn-beijing · cn-beijing-a · ecs.g3i.large" || got.Lines[0].EN != "cn-beijing · cn-beijing-a · ecs.g3i.large" ||
+		got.Lines[1].ZH != "允许 SSH 登录的来源：2001:db8::/64, 203.0.113.0/24" ||
+		got.Lines[1].EN != "SSH allowed from: 2001:db8::/64, 203.0.113.0/24" {
+		t.Fatalf("unexpected preview lines: %+v", got.Lines)
+	}
+	if want := `["cn-beijing","cn-beijing-a","ecs.g3i.large",["2001:db8::/64","203.0.113.0/24"]]`; string(got.HashFields) != want {
+		t.Fatalf("hashFields = %s, want %s", got.HashFields, want)
+	}
+	if got.Spec.Region != "cn-beijing" || got.Spec.Zone != "cn-beijing-a" ||
+		!slices.Equal(got.Spec.SSHCIDRs, []string{"2001:db8::/64", "203.0.113.0/24"}) {
+		t.Fatalf("unexpected preview spec: %+v", got.Spec)
+	}
+
+	noZoneArgs := `{"region":"cn-beijing","instanceType":"ecs.g3i.large","sshCidrs":["203.0.113.10/32"]}`
+	noZonePreview := requireResult(t, callTool(t, plugin, "preview_ensure_network", noZoneArgs, "", nil, nil))
+	var noZone struct {
+		Lines []struct {
+			ZH string `json:"zh"`
+			EN string `json:"en"`
+		} `json:"lines"`
+	}
+	if err := json.Unmarshal(noZonePreview, &noZone); err != nil {
+		t.Fatal(err)
+	}
+	if len(noZone.Lines) != 2 || noZone.Lines[0].ZH != "cn-beijing · ecs.g3i.large" || noZone.Lines[0].EN != "cn-beijing · ecs.g3i.large" {
+		t.Fatalf("unexpected no-zone preview lines: %+v", noZone.Lines)
+	}
+	if len(actions) != 0 {
+		t.Fatalf("preview_ensure_network called upstream: %v", actions)
+	}
+
+	for _, tc := range []struct {
+		name, args, field, wantText string
+	}{
+		{"missing sshCidrs", `{"region":"cn-beijing","instanceType":"ecs.g3i.large"}`, "sshCidrs", "缺少 sshCidrs"},
+		{"split coverage", `{"region":"cn-beijing","instanceType":"ecs.g3i.large","sshCidrs":["0.0.0.0/1","128.0.0.0/1"]}`, "sshCidrs", "拒绝对全网开放"},
+		{"missing region", `{"instanceType":"ecs.g3i.large","sshCidrs":["203.0.113.10/32"]}`, "region", "region"},
+		{"missing instanceType", `{"region":"cn-beijing","sshCidrs":["203.0.113.10/32"]}`, "instanceType", "instanceType"},
+	} {
+		t.Run("preview "+tc.name, func(t *testing.T) {
+			reply := callTool(t, plugin, "preview_ensure_network", tc.args, "", nil, nil)
+			if !reply.IsError || reply.Code() != "mcp_input_invalid" {
+				t.Fatalf("expected mcp_input_invalid, got %s", reply.Content)
+			}
+			var detail struct{ Code, Field string }
+			if err := json.Unmarshal(reply.Content, &detail); err != nil {
+				t.Fatal(err)
+			}
+			if detail.Field != tc.field || !strings.Contains(replyText(t, reply), tc.wantText) {
+				t.Fatalf("unexpected input error %s (%s)", reply.Content, replyText(t, reply))
+			}
+			if len(actions) != 0 {
+				t.Fatalf("invalid preview called upstream: %v", actions)
+			}
+		})
+	}
+
+	for _, tc := range []struct{ name, args string }{
+		{"sshCidrs", `{"region":"cn-beijing","zone":"cn-beijing-a","instanceType":"ecs.g3i.large","sshCidrs":["203.0.113.10/32"]}`},
+		{"region", `{"region":"cn-shanghai","zone":"cn-beijing-a","instanceType":"ecs.g3i.large","sshCidrs":["203.0.113.10/24","2001:DB8::1/64"]}`},
+		{"zone", `{"region":"cn-beijing","zone":"cn-beijing-b","instanceType":"ecs.g3i.large","sshCidrs":["203.0.113.10/24","2001:DB8::1/64"]}`},
+	} {
+		t.Run("stale "+tc.name, func(t *testing.T) {
+			reply := callTool(t, plugin, "ensure_network", tc.args, "oc_stale", preview, nil)
+			requireCode(t, reply, "ops_preview_stale")
+			if len(actions) != 0 {
+				t.Fatalf("stale preview made upstream calls: %v", actions)
+			}
+		})
+	}
+
+	requireResult(t, callTool(t, plugin, "ensure_network", args, "oc_network_ok", preview, nil))
+	if want := []string{"DescribeSubnets", "CreateSecurityGroup", "AuthorizeSecurityGroupIngress", "AuthorizeSecurityGroupIngress"}; !slices.Equal(actions, want) {
+		t.Fatalf("unexpected VPC call sequence %v, want %v", actions, want)
+	}
+	if want := []string{"2001:db8::/64", "203.0.113.0/24"}; !slices.Equal(cidrs, want) {
+		t.Fatalf("AuthorizeSecurityGroupIngress CidrIp = %v, want %v", cidrs, want)
 	}
 }

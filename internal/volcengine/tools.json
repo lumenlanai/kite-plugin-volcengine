@@ -64,6 +64,35 @@
       }
     },
     {
+      "name": "preview_ensure_network",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "region": {
+            "type": "string"
+          },
+          "instanceType": {
+            "type": "string"
+          },
+          "zone": {
+            "type": "string"
+          },
+          "sshCidrs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          }
+        },
+        "required": [
+          "region",
+          "instanceType"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "ensure_network",
       "inputSchema": {
         "type": "object",
@@ -76,6 +105,13 @@
           },
           "zone": {
             "type": "string"
+          },
+          "sshCidrs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
           }
         },
         "required": [

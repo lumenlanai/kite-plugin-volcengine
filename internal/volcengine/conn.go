@@ -70,6 +70,7 @@ var (
 	errBadReply         = errors.New("invalid ops upstream response")
 	ErrInput            = errors.New("mcp_input_invalid")
 	ErrUnknownTool      = errors.New("mcp_tool_unknown")
+	ErrPreviewStale     = errors.New("ops_preview_stale")
 )
 
 const responseLimit = 1 << 20
@@ -208,8 +209,10 @@ type cloudQuote struct {
 }
 
 type cloudQuoteSpec struct {
-	Image string `json:"image"`
-	Zone  string `json:"zone"`
+	Region   string   `json:"region,omitempty"`
+	Image    string   `json:"image,omitempty"`
+	Zone     string   `json:"zone,omitempty"`
+	SSHCIDRs []string `json:"sshCidrs,omitempty"`
 }
 
 type cloudCreated struct {
