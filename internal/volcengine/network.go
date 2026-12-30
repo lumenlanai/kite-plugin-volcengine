@@ -29,9 +29,12 @@ func (e *InputFieldError) Error() string {
 
 func (e *InputFieldError) Unwrap() error { return ErrInput }
 
+var ipv4MappedPrefix = netip.MustParsePrefix("::ffff:0.0.0.0/96")
+
 const (
-	sshCidrsMissingMessage  = "缺少 sshCidrs：必须提供至少一个具体的 SSH 来源网段（IPv4 或 IPv6 CIDR，例如 203.0.113.10/32），不能留空，也不会默认对全网开放。 Missing sshCidrs: provide at least one specific IPv4 or IPv6 source CIDR such as 203.0.113.10/32; empty input is rejected and port 22 is never opened to the entire internet."
-	sshCidrsWholeNetMessage = "sshCidrs 拒绝对全网开放：0.0.0.0/0、::/0 等 /0 网段或拆分组合覆盖整个 IPv4/IPv6 地址空间的网段均不允许。 sshCidrs refuses to open SSH to the whole internet: /0 prefixes such as 0.0.0.0/0 and ::/0, or a split combination that covers the entire IPv4/IPv6 address space, are not allowed."
+	sshCidrsMissingMessage    = "缺少 sshCidrs：必须提供至少一个具体的 SSH 来源网段（IPv4 或 IPv6 CIDR，例如 203.0.113.10/32），不能留空，也不会默认对全网开放。 Missing sshCidrs: provide at least one specific IPv4 or IPv6 source CIDR such as 203.0.113.10/32; empty input is rejected and port 22 is never opened to the entire internet."
+	sshCidrsWholeNetMessage   = "sshCidrs 拒绝对全网开放：0.0.0.0/0、::/0 等 /0 网段或拆分组合覆盖整个 IPv4/IPv6 地址空间的网段均不允许。 sshCidrs refuses to open SSH to the whole internet: /0 prefixes such as 0.0.0.0/0 and ::/0, or a split combination that covers the entire IPv4/IPv6 address space, are not allowed."
+	sshCidrsIPv4MappedMessage = "sshCidrs 拒绝 IPv4-mapped IPv6 地址或覆盖 ::ffff:0.0.0.0/96 区段的前缀（例如 ::ffff:203.0.113.10/128、::/80）：请改用标准 IPv4 或 IPv6 CIDR。 sshCidrs refuses IPv4-mapped IPv6 addresses and prefixes that cover ::ffff:0.0.0.0/96 (such as ::ffff:203.0.113.10/128 or ::/80); use a standard IPv4 or IPv6 CIDR instead."
 )
 
 func sshCidrsInvalidMessage(value string) string {
@@ -43,8 +46,9 @@ type ipRange struct {
 }
 
 // normalizeSSHCIDRs trims, parses, masks, deduplicates and sorts SSH source
-// CIDRs. It refuses an empty list, /0 prefixes and combinations that cover the
-// entire IPv4 or IPv6 address space together.
+// CIDRs. It refuses an empty list, /0 prefixes, IPv4-mapped IPv6 addresses or
+// prefixes covering ::ffff:0.0.0.0/96, and combinations that cover the entire
+// IPv4 or IPv6 address space together.
 func normalizeSSHCIDRs(raw []string) ([]string, error) {
 	if len(raw) == 0 {
 		return nil, &InputFieldError{Field: "sshCidrs", Message: sshCidrsMissingMessage}
@@ -52,6 +56,7 @@ func normalizeSSHCIDRs(raw []string) ([]string, error) {
 	seen := make(map[string]bool, len(raw))
 	normalized := make([]string, 0, len(raw))
 	var ipv4, ipv6 []ipRange
+	mapped := false
 	for _, entry := range raw {
 		value := strings.TrimSpace(entry)
 		if value == "" {
@@ -64,7 +69,13 @@ func normalizeSSHCIDRs(raw []string) ([]string, error) {
 		if prefix.Bits() == 0 {
 			return nil, &InputFieldError{Field: "sshCidrs", Message: sshCidrsWholeNetMessage}
 		}
+		if prefix.Addr().Is4In6() {
+			mapped = true
+		}
 		masked := prefix.Masked()
+		if masked.Addr().Is6() && masked.Overlaps(ipv4MappedPrefix) {
+			mapped = true
+		}
 		text := masked.String()
 		if seen[text] {
 			continue
@@ -80,6 +91,9 @@ func normalizeSSHCIDRs(raw []string) ([]string, error) {
 	}
 	if coversWholeSpace(ipv4, 32) || coversWholeSpace(ipv6, 128) {
 		return nil, &InputFieldError{Field: "sshCidrs", Message: sshCidrsWholeNetMessage}
+	}
+	if mapped {
+		return nil, &InputFieldError{Field: "sshCidrs", Message: sshCidrsIPv4MappedMessage}
 	}
 	slices.Sort(normalized)
 	return slices.Compact(normalized), nil
@@ -201,7 +215,7 @@ func networkPreview(in cloudArgs) (json.RawMessage, error) {
 			},
 		},
 		HashFields: []any{in.Region, in.Zone, in.InstanceType, in.SSHCIDRs},
-		Spec:       &cloudQuoteSpec{Region: in.Region, Zone: in.Zone, SSHCIDRs: in.SSHCIDRs},
+		Spec:       &cloudQuoteSpec{Region: in.Region, Zone: in.Zone, InstanceType: in.InstanceType, SSHCIDRs: in.SSHCIDRs},
 	}
 	return json.Marshal(view)
 }

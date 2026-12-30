@@ -123,6 +123,25 @@
       "reconcilable": true
     },
     {
+      "name": "preview_stop_server",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "region": {
+            "type": "string"
+          },
+          "instanceId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "region",
+          "instanceId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "stop_server",
       "inputSchema": {
         "type": "object",

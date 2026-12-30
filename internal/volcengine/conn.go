@@ -209,10 +209,11 @@ type cloudQuote struct {
 }
 
 type cloudQuoteSpec struct {
-	Region   string   `json:"region,omitempty"`
-	Image    string   `json:"image,omitempty"`
-	Zone     string   `json:"zone,omitempty"`
-	SSHCIDRs []string `json:"sshCidrs,omitempty"`
+	Region       string   `json:"region,omitempty"`
+	Image        string   `json:"image,omitempty"`
+	Zone         string   `json:"zone,omitempty"`
+	InstanceType string   `json:"instanceType,omitempty"`
+	SSHCIDRs     []string `json:"sshCidrs,omitempty"`
 }
 
 type cloudCreated struct {

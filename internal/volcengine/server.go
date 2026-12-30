@@ -145,6 +145,9 @@ func (c volcengine) invoke(ctx context.Context, call server.Call, reconcilable m
 		if original.Tool == "ensure_network" {
 			target.InstanceID = ""
 		}
+		if original.Tool == "start_server" && target.Region == "" {
+			target.Region = "cn-beijing"
+		}
 		if !reconcileIdentifier.MatchString(target.Region) ||
 			original.Tool != "ensure_network" && !reconcileIdentifier.MatchString(target.InstanceID) {
 			return json.Marshal(Outcome{Status: "unknown"})
@@ -159,10 +162,12 @@ func (c volcengine) invoke(ctx context.Context, call server.Call, reconcilable m
 	var preview struct {
 		Spec *cloudQuoteSpec `json:"spec"`
 	}
-	rawPreview := call.Meta[server.MetaPreview]
-	hasPreview := len(rawPreview) > 0 && !bytes.Equal(bytes.TrimSpace(rawPreview), []byte("null"))
-	if hasPreview && json.Unmarshal(rawPreview, &preview) != nil {
-		return nil, ErrInput
+	rawPreview, hasPreview := call.Meta[server.MetaPreview]
+	if hasPreview {
+		trimmed := bytes.TrimSpace(rawPreview)
+		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || json.Unmarshal(rawPreview, &preview) != nil {
+			return nil, ErrInput
+		}
 	}
 	ctx = withFrozenPreview(ctx, frozenPreview{present: hasPreview, spec: preview.Spec})
 	return c.Call(ctx, &credential, call.Name, call.Arguments, callID)

@@ -83,6 +83,15 @@
           "confirmWrite": true,
           "reconcilable": true
         },
+        "preview_stop_server": {
+          "server": "volcengine",
+          "risk": "read",
+          "label": {
+            "zh": "预览待停止的服务器",
+            "en": "Preview server stop"
+          },
+          "internal": true
+        },
         "stop_server": {
           "resourceAction": {
             "action": "stop",
@@ -100,6 +109,7 @@
             "zh": "停止服务器",
             "en": "Stop server"
           },
+          "previewTool": "preview_stop_server",
           "reconcilable": true
         },
         "preview_start_server": {

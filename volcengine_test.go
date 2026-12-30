@@ -479,6 +479,12 @@ func TestEnsureNetworkSSHCIDRs(t *testing.T) {
 		{"split IPv4 /1", `{"region":"cn-beijing","instanceType":"ecs.g3i.large","sshCidrs":["0.0.0.0/1","128.0.0.0/1"]}`, "拒绝对全网开放", "sshCidrs"},
 		{"split IPv6 /1", `{"region":"cn-beijing","instanceType":"ecs.g3i.large","sshCidrs":["::/1","8000::/1"]}`, "拒绝对全网开放", "sshCidrs"},
 		{"four IPv4 /2", `{"region":"cn-beijing","instanceType":"ecs.g3i.large","sshCidrs":["0.0.0.0/2","64.0.0.0/2","128.0.0.0/2","192.0.0.0/2"]}`, "拒绝对全网开放", "sshCidrs"},
+		{"IPv4-mapped /96", `{"region":"cn-beijing","instanceType":"ecs.g3i.large","sshCidrs":["::ffff:0.0.0.0/96"]}`, "IPv4-mapped", "sshCidrs"},
+		{"split IPv4-mapped /97", `{"region":"cn-beijing","instanceType":"ecs.g3i.large","sshCidrs":["::ffff:0.0.0.0/97","::ffff:128.0.0.0/97"]}`, "IPv4-mapped", "sshCidrs"},
+		{"IPv4 /1 plus IPv4-mapped /97", `{"region":"cn-beijing","instanceType":"ecs.g3i.large","sshCidrs":["0.0.0.0/1","::ffff:128.0.0.0/97"]}`, "IPv4-mapped", "sshCidrs"},
+		{"IPv4-mapped host /128", `{"region":"cn-beijing","instanceType":"ecs.g3i.large","sshCidrs":["::ffff:203.0.113.10/128"]}`, "IPv4-mapped", "sshCidrs"},
+		{"IPv4-mapped /80", `{"region":"cn-beijing","instanceType":"ecs.g3i.large","sshCidrs":["::ffff:0.0.0.0/80"]}`, "IPv4-mapped", "sshCidrs"},
+		{"IPv6 /80 covering IPv4-mapped", `{"region":"cn-beijing","instanceType":"ecs.g3i.large","sshCidrs":["::/80"]}`, "IPv4-mapped", "sshCidrs"},
 		{"missing region", `{"instanceType":"ecs.g3i.large","sshCidrs":["203.0.113.10/32"]}`, "region", "region"},
 		{"missing instanceType", `{"region":"cn-beijing","sshCidrs":["203.0.113.10/32"]}`, "instanceType", "instanceType"},
 	} {
@@ -548,9 +554,10 @@ func TestPreviewEnsureNetworkAndFrozenCheck(t *testing.T) {
 		} `json:"lines"`
 		HashFields json.RawMessage `json:"hashFields"`
 		Spec       struct {
-			Region   string   `json:"region"`
-			Zone     string   `json:"zone"`
-			SSHCIDRs []string `json:"sshCidrs"`
+			Region       string   `json:"region"`
+			Zone         string   `json:"zone"`
+			InstanceType string   `json:"instanceType"`
+			SSHCIDRs     []string `json:"sshCidrs"`
 		} `json:"spec"`
 	}
 	if err := json.Unmarshal(preview, &got); err != nil {
@@ -568,7 +575,7 @@ func TestPreviewEnsureNetworkAndFrozenCheck(t *testing.T) {
 	if want := `["cn-beijing","cn-beijing-a","ecs.g3i.large",["2001:db8::/64","203.0.113.0/24"]]`; string(got.HashFields) != want {
 		t.Fatalf("hashFields = %s, want %s", got.HashFields, want)
 	}
-	if got.Spec.Region != "cn-beijing" || got.Spec.Zone != "cn-beijing-a" ||
+	if got.Spec.Region != "cn-beijing" || got.Spec.Zone != "cn-beijing-a" || got.Spec.InstanceType != "ecs.g3i.large" ||
 		!slices.Equal(got.Spec.SSHCIDRs, []string{"2001:db8::/64", "203.0.113.0/24"}) {
 		t.Fatalf("unexpected preview spec: %+v", got.Spec)
 	}
@@ -621,6 +628,7 @@ func TestPreviewEnsureNetworkAndFrozenCheck(t *testing.T) {
 		{"sshCidrs", `{"region":"cn-beijing","zone":"cn-beijing-a","instanceType":"ecs.g3i.large","sshCidrs":["203.0.113.10/32"]}`},
 		{"region", `{"region":"cn-shanghai","zone":"cn-beijing-a","instanceType":"ecs.g3i.large","sshCidrs":["203.0.113.10/24","2001:DB8::1/64"]}`},
 		{"zone", `{"region":"cn-beijing","zone":"cn-beijing-b","instanceType":"ecs.g3i.large","sshCidrs":["203.0.113.10/24","2001:DB8::1/64"]}`},
+		{"instanceType", `{"region":"cn-beijing","zone":"cn-beijing-a","instanceType":"ecs.g3i.xlarge","sshCidrs":["203.0.113.10/24","2001:DB8::1/64"]}`},
 	} {
 		t.Run("stale "+tc.name, func(t *testing.T) {
 			reply := callTool(t, plugin, "ensure_network", tc.args, "oc_stale", preview, nil)
@@ -631,11 +639,140 @@ func TestPreviewEnsureNetworkAndFrozenCheck(t *testing.T) {
 		})
 	}
 
+	t.Run("explicit null preview", func(t *testing.T) {
+		reply := callTool(t, plugin, "ensure_network", args, "oc_null_preview", json.RawMessage("null"), nil)
+		requireCode(t, reply, "mcp_input_invalid")
+		if len(actions) != 0 {
+			t.Fatalf("explicit null preview made upstream calls: %v", actions)
+		}
+	})
+
 	requireResult(t, callTool(t, plugin, "ensure_network", args, "oc_network_ok", preview, nil))
 	if want := []string{"DescribeSubnets", "CreateSecurityGroup", "AuthorizeSecurityGroupIngress", "AuthorizeSecurityGroupIngress"}; !slices.Equal(actions, want) {
 		t.Fatalf("unexpected VPC call sequence %v, want %v", actions, want)
 	}
 	if want := []string{"2001:db8::/64", "203.0.113.0/24"}; !slices.Equal(cidrs, want) {
 		t.Fatalf("AuthorizeSecurityGroupIngress CidrIp = %v, want %v", cidrs, want)
+	}
+}
+
+func TestCleanupNetworkUsesUncancelledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var actions []string
+	var deleteContextErr error
+	var deleteHasDeadline bool
+	ingressCalls := 0
+	plugin, err := newPlugin(func(req *http.Request) (*http.Response, error) {
+		if err := req.ParseForm(); err != nil {
+			return nil, err
+		}
+		action := req.URL.Query().Get("Action")
+		actions = append(actions, action)
+		body := ""
+		switch action {
+		case "DescribeSubnets":
+			body = `{"Result":{"Subnets":[{"SubnetId":"subnet-fixture","VpcId":"vpc-fixture","ZoneId":"cn-beijing-a","IsDefault":true}]}}`
+		case "CreateSecurityGroup":
+			body = `{"Result":{"SecurityGroupId":"sg-fixture"}}`
+		case "AuthorizeSecurityGroupIngress":
+			ingressCalls++
+			if ingressCalls == 2 {
+				cancel()
+				return nil, req.Context().Err()
+			}
+			body = `{"Result":{}}`
+		case "DeleteSecurityGroup":
+			deleteContextErr = req.Context().Err()
+			_, deleteHasDeadline = req.Context().Deadline()
+			body = `{"Result":{}}`
+		default:
+			return nil, fmt.Errorf("unexpected Volcano Engine action %s", action)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+		"params": map[string]any{
+			"name":      "ensure_network",
+			"arguments": json.RawMessage(`{"region":"cn-beijing","instanceType":"ecs.g3i.large","sshCidrs":["203.0.113.10/24","198.51.100.7/32"]}`),
+			"_meta": map[string]any{
+				server.MetaCallID: "oc_cleanup",
+				server.MetaCredentials: map[string]string{
+					"access_key_id":     "fixture-ak",
+					"access_key_secret": "fixture-sk",
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var response struct{ Result toolReply }
+	if err := json.Unmarshal(plugin.Handle(ctx, request), &response); err != nil {
+		t.Fatal(err)
+	}
+	requireCode(t, response.Result, "ops_outcome_unknown")
+	if want := []string{"DescribeSubnets", "CreateSecurityGroup", "AuthorizeSecurityGroupIngress", "AuthorizeSecurityGroupIngress", "DeleteSecurityGroup"}; !slices.Equal(actions, want) {
+		t.Fatalf("unexpected cleanup call sequence %v, want %v", actions, want)
+	}
+	if deleteContextErr != nil || !deleteHasDeadline {
+		t.Fatalf("cleanup context was not uncancelled with a timeout: err=%v deadline=%v", deleteContextErr, deleteHasDeadline)
+	}
+}
+
+func TestReconcileStartServerDefaultsRegion(t *testing.T) {
+	var actions []string
+	plugin := newFixturePlugin(t, func(req *http.Request) (*http.Response, error) {
+		if req.Method != http.MethodPost || req.ParseForm() != nil {
+			return nil, errors.New("wrong ECS transport")
+		}
+		action := req.URL.Query().Get("Action")
+		actions = append(actions, action)
+		if action != "DescribeInstances" {
+			return nil, fmt.Errorf("unexpected Volcano Engine action %s", action)
+		}
+		if req.PostForm.Get("InstanceIds.1") != "i-fixture" || !strings.Contains(req.Header.Get("Authorization"), "/cn-beijing/ecs/request") {
+			return nil, errors.New("queried the wrong instance or region")
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"Result":{"Instances":[{"InstanceId":"i-fixture","InstanceName":"fixture","InstanceTypeId":"ecs.fixture","Status":"Running"}]}}`))}, nil
+	})
+	reconcile := map[string]any{
+		"callId": "oc_start_default_region", "tool": "start_server", "status": "unknown",
+		"arguments": json.RawMessage(`{"instanceId":"i-fixture"}`),
+	}
+	raw := requireResult(t, callTool(t, plugin, "reconcile", "", "oc_start_default_region", nil, reconcile))
+	contains(t, raw, `"status":"succeeded"`)
+	if want := []string{"DescribeInstances"}; !slices.Equal(actions, want) {
+		t.Fatalf("unexpected reconcile sequence %v, want %v", actions, want)
+	}
+}
+
+func TestPreviewStopServer(t *testing.T) {
+	var actions []string
+	plugin := newFixturePlugin(t, func(req *http.Request) (*http.Response, error) {
+		if req.Method != http.MethodPost || req.ParseForm() != nil {
+			return nil, errors.New("wrong ECS transport")
+		}
+		action := req.URL.Query().Get("Action")
+		actions = append(actions, action)
+		if action != "DescribeInstances" {
+			return nil, fmt.Errorf("unexpected Volcano Engine action %s", action)
+		}
+		if req.PostForm.Get("InstanceIds.1") != "i-fixture" || !strings.Contains(req.Header.Get("Authorization"), "/cn-beijing/ecs/request") {
+			return nil, errors.New("queried the wrong instance or region")
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"Result":{"Instances":[{"InstanceId":"i-fixture","InstanceName":"fixture","InstanceTypeId":"ecs.fixture","Status":"Running"}]}}`))}, nil
+	})
+	raw := requireResult(t, callTool(t, plugin, "preview_stop_server", `{"region":"cn-beijing","instanceId":"i-fixture"}`, "", nil, nil))
+	contains(t, raw, `"zh":"停止服务器"`)
+	contains(t, raw, `"en":"Stop server"`)
+	contains(t, raw, `"zh":"fixture · ecs.fixture · cn-beijing"`)
+	contains(t, raw, `"en":"fixture · ecs.fixture · cn-beijing"`)
+	if want := []string{"DescribeInstances"}; !slices.Equal(actions, want) {
+		t.Fatalf("preview_stop_server called %v, want %v", actions, want)
 	}
 }

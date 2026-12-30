@@ -109,7 +109,8 @@ func TestResourceActionManifest(t *testing.T) {
 		"start_server":           {"write", true, false, "preview_start_server", true},
 		"preview_release_server": {"read", false, false, "", false},
 		"release_server":         {"delete", false, false, "preview_release_server", true},
-		"stop_server":            {"write", false, false, "", true},
+		"preview_stop_server":    {"read", false, true, "", false},
+		"stop_server":            {"write", false, false, "preview_stop_server", true},
 	} {
 		tool, ok := m.Tools[name]
 		if !ok {

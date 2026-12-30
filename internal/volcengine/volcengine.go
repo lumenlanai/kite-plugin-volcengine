@@ -87,12 +87,22 @@ func (v volcengine) Call(ctx context.Context, cred *OpsCredential, tool string, 
 			Summary: LocalText{ZH: text("zh", "ops.preview.price_on_volcengine", nil), EN: text("en", "ops.preview.price_on_volcengine", nil)},
 			Lines:   []LocalText{{ZH: config, EN: config}},
 		})
+	case "preview_stop_server":
+		instance, err := v.instance(ctx, cred, input)
+		if err != nil {
+			return nil, err
+		}
+		config := strings.Trim(instance.InstanceName+" · "+instance.InstanceTypeId+" · "+input.Region, " ·")
+		return json.Marshal(OpsPreview{
+			Summary: LocalText{ZH: text("zh", "ops.preview.stop_server", nil), EN: text("en", "ops.preview.stop_server", nil)},
+			Lines:   []LocalText{{ZH: config, EN: config}},
+		})
 	case "preview_ensure_network":
 		return networkPreview(input)
 	case "ensure_network":
 		if preview := frozenPreviewFromContext(ctx); preview.present {
 			if preview.spec == nil || preview.spec.Region != input.Region || preview.spec.Zone != input.Zone ||
-				!slices.Equal(preview.spec.SSHCIDRs, input.SSHCIDRs) {
+				preview.spec.InstanceType != input.InstanceType || !slices.Equal(preview.spec.SSHCIDRs, input.SSHCIDRs) {
 				return nil, ErrPreviewStale
 			}
 		}
@@ -553,7 +563,7 @@ func (v volcengine) ensureNetwork(ctx context.Context, cred *OpsCredential, in c
 }
 
 func (v volcengine) cleanupNetwork(ctx context.Context, cred *OpsCredential, region string, network cloudNetwork) {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	if network.CreatedGroup {
 		_ = v.rpc(ctx, cred, "vpc", region, "DeleteSecurityGroup", url.Values{"SecurityGroupId": {network.SecurityGroupID}}, nil)
