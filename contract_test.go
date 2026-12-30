@@ -62,6 +62,17 @@ func TestContract(t *testing.T) {
 		got[tool.Name] = tool.InputSchema
 	}
 	delete(got, "reconcile")
+	for _, name := range []string{"ensure_network", "preview_ensure_network"} {
+		schema, _ := got[name].(map[string]any)
+		properties, _ := schema["properties"].(map[string]any)
+		sshCidrs, _ := properties["sshCidrs"].(map[string]any)
+		description, _ := sshCidrs["description"].(string)
+		for _, fragment := range []string{"203.0.113.10/32", "0.0.0.0/0", "::/0"} {
+			if !strings.Contains(description, fragment) {
+				t.Errorf("%s sshCidrs description is missing %q", name, fragment)
+			}
+		}
+	}
 	if len(got) != len(want) {
 		t.Fatalf("catalog tool count = %d, want %d", len(got), len(want))
 	}
@@ -125,6 +136,9 @@ func TestResourceActionManifest(t *testing.T) {
 	previewNetwork := m.Tools["preview_ensure_network"]
 	if previewNetwork.Label.ZH != "预览网络准备与放行来源" || previewNetwork.Label.EN != "Preview network setup and SSH sources" {
 		t.Fatalf("preview_ensure_network label = %+v", previewNetwork.Label)
+	}
+	if ensureNetwork := m.Tools["ensure_network"]; ensureNetwork.TimeoutSec != 45 {
+		t.Fatalf("ensure_network timeoutSec = %d, want 45", ensureNetwork.TimeoutSec)
 	}
 	want := map[string]*manifest.ResourceAction{
 		"start_server": {Action: "start", Kinds: []string{"server"}, Arguments: map[string]json.RawMessage{

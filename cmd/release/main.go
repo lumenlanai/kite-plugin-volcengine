@@ -86,7 +86,7 @@ func build(manifestPath, dist string) error {
 	sum := sha256.Sum256(raw)
 	metadata := release{
 		Name: manifest.Name, Version: manifest.Version, Protocol: manifest.Extensions.Kite.Protocol,
-		MinCore: "v0.53.0", Source: "official", ManifestSHA256: hex.EncodeToString(sum[:]),
+		MinCore: "v0.54.0", Source: "official", ManifestSHA256: hex.EncodeToString(sum[:]),
 	}
 	platforms := []string{"linux-amd64", "linux-arm64", "darwin-amd64", "darwin-arm64", "windows-amd64", "windows-arm64", "any"}
 	slices.Sort(platforms)

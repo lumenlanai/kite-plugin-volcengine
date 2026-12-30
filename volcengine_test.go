@@ -303,12 +303,6 @@ func TestVolcengineServerTransitions(t *testing.T) {
 			if instanceGone {
 				body = `{"Result":{"Instances":[]}}`
 			}
-		case "DescribeSecurityGroups":
-			if req.PostForm.Get("TagFilters.1.Key") != "kite-call" || req.PostForm.Get("TagFilters.1.Values.1") != "oc_network" ||
-				!strings.Contains(req.Header.Get("Authorization"), "/cn-beijing/vpc/request") {
-				return nil, errors.New("network readback used the wrong tag or region")
-			}
-			body = `{"Result":{"SecurityGroups":[{"SecurityGroupId":"sg-readback","VpcId":"vpc-readback"}]}}`
 		case "StartInstance", "StopInstance":
 			if req.PostForm.Get("InstanceId") != "i-fixture" {
 				return nil, errors.New("transition targeted the wrong instance")
@@ -344,8 +338,10 @@ func TestVolcengineServerTransitions(t *testing.T) {
 		"arguments": json.RawMessage(`{"region":"cn-beijing","instanceType":"ecs.fixture"}`),
 	}
 	networkReceipt := requireResult(t, callTool(t, plugin, "reconcile", "", "oc_network", nil, network))
-	contains(t, networkReceipt, `"status":"succeeded"`)
-	contains(t, networkReceipt, `"SecurityGroupID":"sg-readback"`)
+	contains(t, networkReceipt, `"status":"unknown"`)
+	if strings.Contains(string(networkReceipt), "SecurityGroupID") {
+		t.Fatalf("ensure_network reconcile reported a security group: %s", networkReceipt)
+	}
 	instanceGone = true
 	release := map[string]any{
 		"callId": "oc_release", "tool": "release_server", "status": "unknown",
@@ -368,7 +364,7 @@ func TestVolcengineServerTransitions(t *testing.T) {
 		result := requireResult(t, callTool(t, plugin, "reconcile", target, "oc_pending", otherPreview, unresolved))
 		contains(t, result, `"status":"unknown"`)
 	}
-	if !slices.Equal(actions, []string{"DescribeInstances", "StartInstance", "StopInstance", "DescribeInstances", "DescribeSecurityGroups", "DescribeInstances"}) {
+	if !slices.Equal(actions, []string{"DescribeInstances", "StartInstance", "StopInstance", "DescribeInstances", "DescribeInstances"}) {
 		t.Fatalf("unexpected transition sequence %v", actions)
 	}
 	releaseStarted = time.Now()
@@ -722,6 +718,220 @@ func TestCleanupNetworkUsesUncancelledContext(t *testing.T) {
 	if deleteContextErr != nil || !deleteHasDeadline {
 		t.Fatalf("cleanup context was not uncancelled with a timeout: err=%v deadline=%v", deleteContextErr, deleteHasDeadline)
 	}
+}
+
+func TestReconcileEnsureNetworkUnknown(t *testing.T) {
+	var actions []string
+	plugin := newFixturePlugin(t, func(req *http.Request) (*http.Response, error) {
+		if err := req.ParseForm(); err != nil {
+			return nil, err
+		}
+		action := req.URL.Query().Get("Action")
+		actions = append(actions, action)
+		if action != "DescribeSecurityGroups" {
+			return nil, fmt.Errorf("unexpected Volcano Engine action %s", action)
+		}
+		if req.PostForm.Get("TagFilters.1.Key") != "kite-call" ||
+			req.PostForm.Get("TagFilters.1.Values.1") != "oc_network_unknown" ||
+			!strings.Contains(req.Header.Get("Authorization"), "/cn-beijing/vpc/request") {
+			return nil, errors.New("network readback used the wrong tag or region")
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(
+			`{"Result":{"SecurityGroups":[{"SecurityGroupId":"sg-readback","VpcId":"vpc-readback"}]}}`,
+		))}, nil
+	})
+	reconcile := map[string]any{
+		"callId": "oc_network_unknown", "tool": "ensure_network", "status": "unknown",
+		"arguments": json.RawMessage(`{"region":"cn-beijing","instanceType":"ecs.fixture"}`),
+	}
+	raw := requireResult(t, callTool(t, plugin, "reconcile", "", "oc_network_unknown", nil, reconcile))
+	contains(t, raw, `"status":"unknown"`)
+	if len(actions) != 0 {
+		t.Fatalf("ensure_network reconcile made upstream calls: %v", actions)
+	}
+}
+
+func TestEnsureNetworkCleanupBudget(t *testing.T) {
+	t.Run("short deadline is not shortened", func(t *testing.T) {
+		parent, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		parentDeadline, ok := parent.Deadline()
+		if !ok {
+			t.Fatal("parent context has no deadline")
+		}
+		var deadlines []time.Time
+		plugin, err := newPlugin(func(req *http.Request) (*http.Response, error) {
+			deadline, hasDeadline := req.Context().Deadline()
+			if !hasDeadline {
+				t.Error("upstream request context has no deadline")
+			}
+			deadlines = append(deadlines, deadline)
+			action := req.URL.Query().Get("Action")
+			body := ""
+			switch action {
+			case "DescribeSubnets":
+				body = `{"Result":{"Subnets":[{"SubnetId":"subnet-fixture","VpcId":"vpc-fixture","ZoneId":"cn-beijing-a","IsDefault":true}]}}`
+			case "CreateSecurityGroup":
+				body = `{"Result":{"SecurityGroupId":"sg-fixture"}}`
+			case "AuthorizeSecurityGroupIngress":
+				body = `{"Result":{}}`
+			default:
+				return nil, fmt.Errorf("unexpected Volcano Engine action %s", action)
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		args := `{"region":"cn-beijing","instanceType":"ecs.g3i.large","sshCidrs":["203.0.113.10/32"]}`
+		requireResult(t, callToolWithContext(t, plugin, parent, "ensure_network", args, "oc_short_deadline"))
+		if len(deadlines) == 0 {
+			t.Fatal("no upstream requests observed")
+		}
+		for _, deadline := range deadlines {
+			if diff := deadline.Sub(parentDeadline); diff < -100*time.Millisecond || diff > 100*time.Millisecond {
+				t.Fatalf("short deadline changed by %s: request deadline %s, parent %s", diff, deadline, parentDeadline)
+			}
+		}
+	})
+
+	t.Run("25s deadline leaves cleanup budget", func(t *testing.T) {
+		parent, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+		defer cancel()
+		parentDeadline, ok := parent.Deadline()
+		if !ok {
+			t.Fatal("parent context has no deadline")
+		}
+		var deadlines []time.Time
+		plugin, err := newPlugin(func(req *http.Request) (*http.Response, error) {
+			deadline, hasDeadline := req.Context().Deadline()
+			if !hasDeadline {
+				t.Error("upstream request context has no deadline")
+			}
+			deadlines = append(deadlines, deadline)
+			action := req.URL.Query().Get("Action")
+			body := ""
+			switch action {
+			case "DescribeSubnets":
+				body = `{"Result":{"Subnets":[{"SubnetId":"subnet-fixture","VpcId":"vpc-fixture","ZoneId":"cn-beijing-a","IsDefault":true}]}}`
+			case "CreateSecurityGroup":
+				body = `{"Result":{"SecurityGroupId":"sg-fixture"}}`
+			case "AuthorizeSecurityGroupIngress":
+				body = `{"Result":{}}`
+			default:
+				return nil, fmt.Errorf("unexpected Volcano Engine action %s", action)
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		args := `{"region":"cn-beijing","instanceType":"ecs.g3i.large","sshCidrs":["203.0.113.10/32"]}`
+		requireResult(t, callToolWithContext(t, plugin, parent, "ensure_network", args, "oc_budget"))
+		if len(deadlines) == 0 {
+			t.Fatal("no upstream requests observed")
+		}
+		for _, deadline := range deadlines {
+			if diff := deadline.Sub(parentDeadline); diff < -10*time.Second-100*time.Millisecond || diff > -10*time.Second+100*time.Millisecond {
+				t.Fatalf("request deadline is %s from parent deadline, want about -10s (request %s, parent %s)", diff, deadline, parentDeadline)
+			}
+		}
+	})
+
+	t.Run("timeout failure cleans up before parent deadline", func(t *testing.T) {
+		const workTimeout = 250 * time.Millisecond
+		parent, cancel := context.WithTimeout(t.Context(), 10*time.Second+workTimeout)
+		defer cancel()
+		parentDeadline, ok := parent.Deadline()
+		if !ok {
+			t.Fatal("parent context has no deadline")
+		}
+		var actions []string
+		var workDeadline time.Time
+		var cleanupFinished time.Time
+		var cleanupErr error
+		var cleanupHasDeadline bool
+		plugin, err := newPlugin(func(req *http.Request) (*http.Response, error) {
+			if err := req.ParseForm(); err != nil {
+				return nil, err
+			}
+			action := req.URL.Query().Get("Action")
+			actions = append(actions, action)
+			body := ""
+			switch action {
+			case "DescribeSubnets":
+				body = `{"Result":{"Subnets":[{"SubnetId":"subnet-fixture","VpcId":"vpc-fixture","ZoneId":"cn-beijing-a","IsDefault":true}]}}`
+			case "CreateSecurityGroup":
+				body = `{"Result":{"SecurityGroupId":"sg-fixture"}}`
+			case "AuthorizeSecurityGroupIngress":
+				workDeadline, _ = req.Context().Deadline()
+				<-req.Context().Done()
+				return nil, req.Context().Err()
+			case "DeleteSecurityGroup":
+				cleanupErr = req.Context().Err()
+				_, cleanupHasDeadline = req.Context().Deadline()
+				cleanupFinished = time.Now()
+				body = `{"Result":{}}`
+			default:
+				return nil, fmt.Errorf("unexpected Volcano Engine action %s", action)
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		args := `{"region":"cn-beijing","instanceType":"ecs.g3i.large","sshCidrs":["203.0.113.10/32"]}`
+		requireCode(t, callToolWithContext(t, plugin, parent, "ensure_network", args, "oc_timeout_cleanup"), "ops_outcome_unknown")
+		if want := []string{"DescribeSubnets", "CreateSecurityGroup", "AuthorizeSecurityGroupIngress", "DeleteSecurityGroup"}; !slices.Equal(actions, want) {
+			t.Fatalf("unexpected cleanup call sequence %v, want %v", actions, want)
+		}
+		if diff := parentDeadline.Sub(workDeadline); diff < 10*time.Second-100*time.Millisecond || diff > 10*time.Second+100*time.Millisecond {
+			t.Fatalf("work deadline is %s before parent deadline, want about 10s (work %s, parent %s)", diff, workDeadline, parentDeadline)
+		}
+		if cleanupErr != nil || !cleanupHasDeadline {
+			t.Fatalf("cleanup context was not uncancelled with a timeout: err=%v deadline=%v", cleanupErr, cleanupHasDeadline)
+		}
+		if cleanupFinished.IsZero() || !cleanupFinished.Before(parentDeadline) {
+			t.Fatalf("cleanup finished at %s, parent deadline %s", cleanupFinished, parentDeadline)
+		}
+		if parent.Err() != nil {
+			t.Fatalf("parent context expired at cleanup: %v", parent.Err())
+		}
+	})
+}
+
+func callToolWithContext(t *testing.T, plugin *server.Server, ctx context.Context, tool, args, callID string) toolReply {
+	t.Helper()
+	if args == "" {
+		args = "{}"
+	}
+	request, err := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+		"params": map[string]any{
+			"name":      tool,
+			"arguments": json.RawMessage(args),
+			"_meta": map[string]any{
+				server.MetaCallID: callID,
+				server.MetaCredentials: map[string]string{
+					"access_key_id":     "fixture-ak",
+					"access_key_secret": "fixture-sk",
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := plugin.Handle(ctx, request)
+	var response struct {
+		Result toolReply       `json:"result"`
+		Error  json.RawMessage `json:"error"`
+	}
+	if err := json.Unmarshal(raw, &response); err != nil || response.Error != nil || response.Result.Content == nil {
+		t.Fatalf("invalid MCP response for %s: %s", tool, raw)
+	}
+	response.Result.Raw = raw
+	return response.Result
 }
 
 func TestReconcileStartServerDefaultsRegion(t *testing.T) {

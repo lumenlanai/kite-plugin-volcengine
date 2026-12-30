@@ -58,7 +58,7 @@ func TestBuild(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got.Name != "fixture" || got.Version != "1.0.0" || got.Protocol != "1.3" ||
-		got.MinCore != "v0.53.0" || got.Source != "official" ||
+		got.MinCore != "v0.54.0" || got.Source != "official" ||
 		got.ManifestSHA256 != fmt.Sprintf("%x", sha256.Sum256(manifest)) {
 		t.Fatalf("unexpected release metadata: %s", raw)
 	}

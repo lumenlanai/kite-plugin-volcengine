@@ -132,6 +132,9 @@ func (v volcengine) Call(ctx context.Context, cred *OpsCredential, tool string, 
 }
 
 func (v volcengine) Reconcile(ctx context.Context, cred *OpsCredential, tool, callID string) (Outcome, error) {
+	if tool == "ensure_network" {
+		return Outcome{Status: "unknown"}, nil
+	}
 	target := reconcileTarget(ctx)
 	if tool != "create_server" && target.InstanceID != "" && target.Region != "" {
 		instance, err := v.instance(ctx, cred, cloudArgs{Region: target.Region, InstanceID: target.InstanceID})
@@ -146,19 +149,6 @@ func (v volcengine) Reconcile(ctx context.Context, cred *OpsCredential, tool, ca
 		regions = []string{target.Region}
 	}
 	for _, region := range regions {
-		if tool == "ensure_network" {
-			var groups struct {
-				SecurityGroups []struct{ SecurityGroupId, VpcId string }
-			}
-			if err := v.rpc(ctx, cred, "vpc", region, "DescribeSecurityGroups", url.Values{"TagFilters.1.Key": {"kite-call"}, "TagFilters.1.Values.1": {callID}}, &groups); err != nil {
-				return Outcome{Status: "unknown"}, err
-			}
-			if len(groups.SecurityGroups) == 1 {
-				result, _ := json.Marshal(cloudNetwork{VpcID: groups.SecurityGroups[0].VpcId, SecurityGroupID: groups.SecurityGroups[0].SecurityGroupId})
-				return Outcome{Status: "succeeded", Result: result}, nil
-			}
-			continue
-		}
 		if tool != "create_server" {
 			break
 		}
@@ -499,6 +489,8 @@ func (v volcengine) networkList(ctx context.Context, cred *OpsCredential, region
 	return json.Marshal(result)
 }
 
+const cleanupNetworkBudget = 10 * time.Second
+
 func (v volcengine) ensureNetwork(ctx context.Context, cred *OpsCredential, in cloudArgs, callID string) (network cloudNetwork, failure error) {
 	cidrs, err := normalizeSSHCIDRs(in.SSHCIDRs)
 	if err != nil {
@@ -507,6 +499,12 @@ func (v volcengine) ensureNetwork(ctx context.Context, cred *OpsCredential, in c
 	in.SSHCIDRs = cidrs
 	if callID == "" {
 		return network, ErrInput
+	}
+	workCtx := ctx
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) > cleanupNetworkBudget {
+		var cancel context.CancelFunc
+		workCtx, cancel = context.WithDeadline(ctx, deadline.Add(-cleanupNetworkBudget))
+		defer cancel()
 	}
 	defer func() {
 		if failure != nil {
@@ -523,7 +521,7 @@ func (v volcengine) ensureNetwork(ctx context.Context, cred *OpsCredential, in c
 	if in.Zone != "" {
 		params.Set("ZoneId", in.Zone)
 	}
-	if err := v.rpc(ctx, cred, "vpc", in.Region, "DescribeSubnets", params, &subnets); err != nil {
+	if err := v.rpc(workCtx, cred, "vpc", in.Region, "DescribeSubnets", params, &subnets); err != nil {
 		return network, err
 	}
 	for _, subnet := range subnets.Subnets {
@@ -537,23 +535,23 @@ func (v volcengine) ensureNetwork(ctx context.Context, cred *OpsCredential, in c
 			return network, ErrInput
 		}
 		var vpc struct{ VpcId string }
-		if err := v.rpc(ctx, cred, "vpc", in.Region, "CreateVpc", url.Values{"VpcName": {"kite-servers"}, "CidrBlock": {"192.168.0.0/16"}, "ClientToken": {callID}, "Tags.1.Key": {"kite-managed"}, "Tags.1.Value": {"1"}, "Tags.2.Key": {"kite-call"}, "Tags.2.Value": {callID}}, &vpc); err != nil {
+		if err := v.rpc(workCtx, cred, "vpc", in.Region, "CreateVpc", url.Values{"VpcName": {"kite-servers"}, "CidrBlock": {"192.168.0.0/16"}, "ClientToken": {callID}, "Tags.1.Key": {"kite-managed"}, "Tags.1.Value": {"1"}, "Tags.2.Key": {"kite-call"}, "Tags.2.Value": {callID}}, &vpc); err != nil {
 			return network, err
 		}
 		network.VpcID, network.CreatedVpc = vpc.VpcId, true
 		var subnet struct{ SubnetId string }
-		if err := v.rpc(ctx, cred, "vpc", in.Region, "CreateSubnet", url.Values{"VpcId": {network.VpcID}, "ZoneId": {in.Zone}, "SubnetName": {"kite-servers"}, "CidrBlock": {"192.168.0.0/24"}, "ClientToken": {callID}, "Tags.1.Key": {"kite-managed"}, "Tags.1.Value": {"1"}, "Tags.2.Key": {"kite-call"}, "Tags.2.Value": {callID}}, &subnet); err != nil {
+		if err := v.rpc(workCtx, cred, "vpc", in.Region, "CreateSubnet", url.Values{"VpcId": {network.VpcID}, "ZoneId": {in.Zone}, "SubnetName": {"kite-servers"}, "CidrBlock": {"192.168.0.0/24"}, "ClientToken": {callID}, "Tags.1.Key": {"kite-managed"}, "Tags.1.Value": {"1"}, "Tags.2.Key": {"kite-call"}, "Tags.2.Value": {callID}}, &subnet); err != nil {
 			return network, err
 		}
 		network.SubnetID, network.Zone, network.CreatedSubnet = subnet.SubnetId, in.Zone, true
 	}
 	var group struct{ SecurityGroupId string }
-	if err := v.rpc(ctx, cred, "vpc", in.Region, "CreateSecurityGroup", url.Values{"VpcId": {network.VpcID}, "SecurityGroupName": {"kite-servers"}, "ClientToken": {callID}, "Tags.1.Key": {"kite-managed"}, "Tags.1.Value": {"1"}, "Tags.2.Key": {"kite-call"}, "Tags.2.Value": {callID}}, &group); err != nil {
+	if err := v.rpc(workCtx, cred, "vpc", in.Region, "CreateSecurityGroup", url.Values{"VpcId": {network.VpcID}, "SecurityGroupName": {"kite-servers"}, "ClientToken": {callID}, "Tags.1.Key": {"kite-managed"}, "Tags.1.Value": {"1"}, "Tags.2.Key": {"kite-call"}, "Tags.2.Value": {callID}}, &group); err != nil {
 		return network, err
 	}
 	network.SecurityGroupID, network.CreatedGroup = group.SecurityGroupId, true
 	for _, cidr := range in.SSHCIDRs {
-		if err := v.rpc(ctx, cred, "vpc", in.Region, "AuthorizeSecurityGroupIngress", url.Values{
+		if err := v.rpc(workCtx, cred, "vpc", in.Region, "AuthorizeSecurityGroupIngress", url.Values{
 			"SecurityGroupId": {group.SecurityGroupId}, "Protocol": {"tcp"}, "PortStart": {"22"}, "PortEnd": {"22"}, "CidrIp": {cidr}, "Policy": {"accept"},
 		}, nil); err != nil {
 			return network, err
@@ -563,7 +561,7 @@ func (v volcengine) ensureNetwork(ctx context.Context, cred *OpsCredential, in c
 }
 
 func (v volcengine) cleanupNetwork(ctx context.Context, cred *OpsCredential, region string, network cloudNetwork) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupNetworkBudget)
 	defer cancel()
 	if network.CreatedGroup {
 		_ = v.rpc(ctx, cred, "vpc", region, "DeleteSecurityGroup", url.Values{"SecurityGroupId": {network.SecurityGroupID}}, nil)
