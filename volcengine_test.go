@@ -308,6 +308,9 @@ func TestVolcengineServerTransitions(t *testing.T) {
 				return nil, errors.New("transition targeted the wrong instance")
 			}
 			if action == "StopInstance" {
+				if req.PostForm.Get("StoppedMode") != "" || req.PostForm.Get("ForceStop") != "" {
+					return nil, errors.New("stop sent an unexpected stop mode or force-stop parameter")
+				}
 				body = `{"ResponseMetadata":{"Error":{"Code":"AccessDenied","Message":"fixture"}}}`
 			}
 		case "DeleteInstance":
@@ -562,10 +565,12 @@ func TestPreviewEnsureNetworkAndFrozenCheck(t *testing.T) {
 	if got.Summary.ZH != "准备网络（放开 SSH 22 端口）" || got.Summary.EN != "Prepare network (open SSH port 22)" {
 		t.Fatalf("unexpected summary: %+v", got.Summary)
 	}
-	if len(got.Lines) != 2 ||
+	if len(got.Lines) != 3 ||
 		got.Lines[0].ZH != "cn-beijing · cn-beijing-a · ecs.g3i.large" || got.Lines[0].EN != "cn-beijing · cn-beijing-a · ecs.g3i.large" ||
 		got.Lines[1].ZH != "允许 SSH 登录的来源：2001:db8::/64, 203.0.113.0/24" ||
-		got.Lines[1].EN != "SSH allowed from: 2001:db8::/64, 203.0.113.0/24" {
+		got.Lines[1].EN != "SSH allowed from: 2001:db8::/64, 203.0.113.0/24" ||
+		got.Lines[2].ZH != "若目标地域或可用区没有默认子网，可能新建专有网络（VPC）和子网；该操作还会新建安全组并添加 SSH 22 端口入站放行规则。" ||
+		got.Lines[2].EN != "If the target region or zone has no default subnet, this may create a VPC and subnet; it also creates a security group and adds inbound SSH port 22 rules." {
 		t.Fatalf("unexpected preview lines: %+v", got.Lines)
 	}
 	if want := `["cn-beijing","cn-beijing-a","ecs.g3i.large",["2001:db8::/64","203.0.113.0/24"]]`; string(got.HashFields) != want {
@@ -587,7 +592,8 @@ func TestPreviewEnsureNetworkAndFrozenCheck(t *testing.T) {
 	if err := json.Unmarshal(noZonePreview, &noZone); err != nil {
 		t.Fatal(err)
 	}
-	if len(noZone.Lines) != 2 || noZone.Lines[0].ZH != "cn-beijing · ecs.g3i.large" || noZone.Lines[0].EN != "cn-beijing · ecs.g3i.large" {
+	if len(noZone.Lines) != 3 || noZone.Lines[0].ZH != "cn-beijing · ecs.g3i.large" || noZone.Lines[0].EN != "cn-beijing · ecs.g3i.large" ||
+		!strings.Contains(noZone.Lines[2].ZH, "专有网络（VPC）") || !strings.Contains(noZone.Lines[2].EN, "VPC") {
 		t.Fatalf("unexpected no-zone preview lines: %+v", noZone.Lines)
 	}
 	if len(actions) != 0 {
@@ -982,6 +988,37 @@ func TestPreviewStopServer(t *testing.T) {
 	contains(t, raw, `"en":"Stop server"`)
 	contains(t, raw, `"zh":"fixture · ecs.fixture · cn-beijing"`)
 	contains(t, raw, `"en":"fixture · ecs.fixture · cn-beijing"`)
+	var preview struct {
+		Lines []struct {
+			ZH string `json:"zh"`
+			EN string `json:"en"`
+		} `json:"lines"`
+	}
+	if err := json.Unmarshal(raw, &preview); err != nil {
+		t.Fatal(err)
+	}
+	if len(preview.Lines) != 4 {
+		t.Fatalf("preview_stop_server lines = %d, want 4: %s", len(preview.Lines), raw)
+	}
+	for _, tc := range []struct {
+		index  int
+		zh, en []string
+	}{
+		{1, []string{"StopInstance", "StoppedMode", "普通停机", "节省停机"}, []string{"StopInstance", "StoppedMode", "normal stop", "economical stop"}},
+		{2, []string{"KeepCharging", "StopCharging", "vCPU", "云盘", "公网 IP/EIP", "固定带宽"}, []string{"KeepCharging", "StopCharging", "vCPU", "volumes", "public IP/EIP", "fixed bandwidth"}},
+		{3, []string{"包年包月", "以火山引擎页面为准"}, []string{"subscription", "Check the price in Volcano Engine"}},
+	} {
+		for _, fragment := range tc.zh {
+			if !strings.Contains(preview.Lines[tc.index].ZH, fragment) {
+				t.Errorf("preview line %d zh = %q, missing %q", tc.index, preview.Lines[tc.index].ZH, fragment)
+			}
+		}
+		for _, fragment := range tc.en {
+			if !strings.Contains(preview.Lines[tc.index].EN, fragment) {
+				t.Errorf("preview line %d en = %q, missing %q", tc.index, preview.Lines[tc.index].EN, fragment)
+			}
+		}
+	}
 	if want := []string{"DescribeInstances"}; !slices.Equal(actions, want) {
 		t.Fatalf("preview_stop_server called %v, want %v", actions, want)
 	}
