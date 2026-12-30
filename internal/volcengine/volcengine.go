@@ -84,8 +84,11 @@ func (v volcengine) Call(ctx context.Context, cred *OpsCredential, tool string, 
 		input.InstanceType, input.Image, input.Name = instance.InstanceTypeId, instance.ImageId, instance.InstanceName
 		config := strings.Trim(input.Name+" · "+input.InstanceType+" · "+input.Region, " ·")
 		return json.Marshal(OpsPreview{
-			Summary: LocalText{ZH: text("zh", "ops.preview.price_on_volcengine", nil), EN: text("en", "ops.preview.price_on_volcengine", nil)},
-			Lines:   []LocalText{{ZH: config, EN: config}},
+			Summary: LocalText{ZH: text("zh", "ops.preview.start_server", nil), EN: text("en", "ops.preview.start_server", nil)},
+			Lines: []LocalText{
+				{ZH: config, EN: config},
+				{ZH: text("zh", "ops.preview.start_server_cost", nil), EN: text("en", "ops.preview.start_server_cost", nil)},
+			},
 		})
 	case "preview_stop_server":
 		instance, err := v.instance(ctx, cred, input)
@@ -95,7 +98,21 @@ func (v volcengine) Call(ctx context.Context, cred *OpsCredential, tool string, 
 		config := strings.Trim(instance.InstanceName+" · "+instance.InstanceTypeId+" · "+input.Region, " ·")
 		return json.Marshal(OpsPreview{
 			Summary: LocalText{ZH: text("zh", "ops.preview.stop_server", nil), EN: text("en", "ops.preview.stop_server", nil)},
-			Lines:   []LocalText{{ZH: config, EN: config}},
+			Lines: []LocalText{
+				{ZH: config, EN: config},
+				{
+					ZH: "实际进入普通停机还是节省停机，取决于实例的计费方式、配置和账号在控制台的停机设置：",
+					EN: "Whether normal stop or economical stop applies depends on the instance's billing type, configuration and your console stop settings:",
+				},
+				{
+					ZH: "普通停机：实例及相关资源继续计费，费用与停机前一致。节省停机（仅部分未挂载本地盘的按量计费等实例支持）：vCPU、GPU、内存停止计费；云盘、镜像、公网 IP/EIP 和固定带宽继续计费。",
+					EN: "Normal stop: the instance and its associated resources continue to be billed at the same rate. Economical stop (only for eligible instances such as pay-as-you-go instances without local volumes): vCPU, GPU and memory stop being billed, while volumes, images, public IP/EIP and fixed bandwidth continue to be billed.",
+				},
+				{
+					ZH: "包年包月实例停机后不影响到期时间。最终费用以火山引擎页面为准。",
+					EN: "Stopping a subscription instance does not affect its expiry date. Check the price in Volcano Engine.",
+				},
+			},
 		})
 	case "preview_ensure_network":
 		return networkPreview(input)

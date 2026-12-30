@@ -212,6 +212,10 @@ func networkPreview(in cloudArgs) (json.RawMessage, error) {
 			Lines: []LocalText{
 				{ZH: config, EN: config},
 				{ZH: "允许 SSH 登录的来源：" + cidrs, EN: "SSH allowed from: " + cidrs},
+				{
+					ZH: "若目标地域或可用区没有默认子网，可能新建专有网络（VPC）和子网；该操作还会新建安全组并添加 SSH 22 端口入站放行规则。",
+					EN: "If the target region or zone has no default subnet, this may create a VPC and subnet; it also creates a security group and adds inbound SSH port 22 rules.",
+				},
 			},
 		},
 		HashFields: []any{in.Region, in.Zone, in.InstanceType, in.SSHCIDRs},

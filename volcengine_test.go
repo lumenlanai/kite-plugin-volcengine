@@ -308,6 +308,9 @@ func TestVolcengineServerTransitions(t *testing.T) {
 				return nil, errors.New("transition targeted the wrong instance")
 			}
 			if action == "StopInstance" {
+				if req.PostForm.Get("StoppedMode") != "" || req.PostForm.Get("ForceStop") != "" {
+					return nil, errors.New("stop sent an unexpected stop mode or force-stop parameter")
+				}
 				body = `{"ResponseMetadata":{"Error":{"Code":"AccessDenied","Message":"fixture"}}}`
 			}
 		case "DeleteInstance":
@@ -322,9 +325,29 @@ func TestVolcengineServerTransitions(t *testing.T) {
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})
 	preview := requireResult(t, callTool(t, plugin, "preview_start_server", target, "oc_start", nil, nil))
-	contains(t, preview, "fixture · ecs.fixture · cn-beijing")
-	contains(t, preview, "以火山引擎页面为准")
-	contains(t, preview, "Check the price in Volcano Engine")
+	var startPreview struct {
+		Summary struct {
+			ZH string `json:"zh"`
+			EN string `json:"en"`
+		} `json:"summary"`
+		Lines []struct {
+			ZH string `json:"zh"`
+			EN string `json:"en"`
+		} `json:"lines"`
+	}
+	if err := json.Unmarshal(preview, &startPreview); err != nil {
+		t.Fatal(err)
+	}
+	if startPreview.Summary.ZH != "启动服务器" || startPreview.Summary.EN != "Start server" {
+		t.Fatalf("preview_start_server summary = %+v, want 启动服务器 / Start server", startPreview.Summary)
+	}
+	if len(startPreview.Lines) != 2 ||
+		startPreview.Lines[0].ZH != "fixture · ecs.fixture · cn-beijing" ||
+		startPreview.Lines[0].EN != "fixture · ecs.fixture · cn-beijing" ||
+		startPreview.Lines[1].ZH != "启动后可能产生费用，金额以火山引擎页面为准。" ||
+		startPreview.Lines[1].EN != "Starting this server may incur charges; check the price in Volcano Engine." {
+		t.Fatalf("preview_start_server lines = %+v", startPreview.Lines)
+	}
 	receipt := requireResult(t, callTool(t, plugin, "start_server", target, "oc_start", preview, nil))
 	contains(t, receipt, `"RequestId":"fixture"`)
 	requireCode(t, callTool(t, plugin, "stop_server", target, "oc_stop", nil, nil), "ops_permission_denied")
@@ -562,10 +585,12 @@ func TestPreviewEnsureNetworkAndFrozenCheck(t *testing.T) {
 	if got.Summary.ZH != "准备网络（放开 SSH 22 端口）" || got.Summary.EN != "Prepare network (open SSH port 22)" {
 		t.Fatalf("unexpected summary: %+v", got.Summary)
 	}
-	if len(got.Lines) != 2 ||
+	if len(got.Lines) != 3 ||
 		got.Lines[0].ZH != "cn-beijing · cn-beijing-a · ecs.g3i.large" || got.Lines[0].EN != "cn-beijing · cn-beijing-a · ecs.g3i.large" ||
 		got.Lines[1].ZH != "允许 SSH 登录的来源：2001:db8::/64, 203.0.113.0/24" ||
-		got.Lines[1].EN != "SSH allowed from: 2001:db8::/64, 203.0.113.0/24" {
+		got.Lines[1].EN != "SSH allowed from: 2001:db8::/64, 203.0.113.0/24" ||
+		got.Lines[2].ZH != "若目标地域或可用区没有默认子网，可能新建专有网络（VPC）和子网；该操作还会新建安全组并添加 SSH 22 端口入站放行规则。" ||
+		got.Lines[2].EN != "If the target region or zone has no default subnet, this may create a VPC and subnet; it also creates a security group and adds inbound SSH port 22 rules." {
 		t.Fatalf("unexpected preview lines: %+v", got.Lines)
 	}
 	if want := `["cn-beijing","cn-beijing-a","ecs.g3i.large",["2001:db8::/64","203.0.113.0/24"]]`; string(got.HashFields) != want {
@@ -587,7 +612,8 @@ func TestPreviewEnsureNetworkAndFrozenCheck(t *testing.T) {
 	if err := json.Unmarshal(noZonePreview, &noZone); err != nil {
 		t.Fatal(err)
 	}
-	if len(noZone.Lines) != 2 || noZone.Lines[0].ZH != "cn-beijing · ecs.g3i.large" || noZone.Lines[0].EN != "cn-beijing · ecs.g3i.large" {
+	if len(noZone.Lines) != 3 || noZone.Lines[0].ZH != "cn-beijing · ecs.g3i.large" || noZone.Lines[0].EN != "cn-beijing · ecs.g3i.large" ||
+		!strings.Contains(noZone.Lines[2].ZH, "专有网络（VPC）") || !strings.Contains(noZone.Lines[2].EN, "VPC") {
 		t.Fatalf("unexpected no-zone preview lines: %+v", noZone.Lines)
 	}
 	if len(actions) != 0 {
@@ -982,6 +1008,42 @@ func TestPreviewStopServer(t *testing.T) {
 	contains(t, raw, `"en":"Stop server"`)
 	contains(t, raw, `"zh":"fixture · ecs.fixture · cn-beijing"`)
 	contains(t, raw, `"en":"fixture · ecs.fixture · cn-beijing"`)
+	for _, forbidden := range []string{"StopInstance", "StoppedMode", "KeepCharging", "StopCharging", "; Check"} {
+		if strings.Contains(string(raw), forbidden) {
+			t.Errorf("preview_stop_server contains forbidden text %q: %s", forbidden, raw)
+		}
+	}
+	var preview struct {
+		Lines []struct {
+			ZH string `json:"zh"`
+			EN string `json:"en"`
+		} `json:"lines"`
+	}
+	if err := json.Unmarshal(raw, &preview); err != nil {
+		t.Fatal(err)
+	}
+	if len(preview.Lines) != 4 {
+		t.Fatalf("preview_stop_server lines = %d, want 4: %s", len(preview.Lines), raw)
+	}
+	for _, tc := range []struct {
+		index  int
+		zh, en []string
+	}{
+		{1, []string{"实际进入普通停机还是节省停机", "实例的计费方式、配置和账号在控制台的停机设置："}, []string{"Whether normal stop or economical stop applies", "instance's billing type, configuration and your console stop settings:"}},
+		{2, []string{"普通停机：实例及相关资源继续计费，费用与停机前一致。", "节省停机（仅部分未挂载本地盘的按量计费等实例支持）", "vCPU、GPU、内存停止计费", "云盘、镜像、公网 IP/EIP 和固定带宽继续计费。"}, []string{"Normal stop: the instance and its associated resources continue to be billed at the same rate.", "Economical stop (only for eligible instances such as pay-as-you-go instances without local volumes)", "vCPU, GPU and memory stop being billed", "volumes, images, public IP/EIP and fixed bandwidth continue to be billed."}},
+		{3, []string{"包年包月实例停机后不影响到期时间。", "最终费用以火山引擎页面为准。"}, []string{"Stopping a subscription instance does not affect its expiry date.", "Check the price in Volcano Engine."}},
+	} {
+		for _, fragment := range tc.zh {
+			if !strings.Contains(preview.Lines[tc.index].ZH, fragment) {
+				t.Errorf("preview line %d zh = %q, missing %q", tc.index, preview.Lines[tc.index].ZH, fragment)
+			}
+		}
+		for _, fragment := range tc.en {
+			if !strings.Contains(preview.Lines[tc.index].EN, fragment) {
+				t.Errorf("preview line %d en = %q, missing %q", tc.index, preview.Lines[tc.index].EN, fragment)
+			}
+		}
+	}
 	if want := []string{"DescribeInstances"}; !slices.Equal(actions, want) {
 		t.Fatalf("preview_stop_server called %v, want %v", actions, want)
 	}
