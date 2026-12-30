@@ -80,6 +80,10 @@ func New(manifestJSON []byte, requester Requester) (*server.Server, error) {
 			Call: func(ctx context.Context, call server.Call) (server.Result, error) {
 				result, err := connector.invoke(ctx, call, reconcilable, timeout)
 				if err != nil {
+					var input *InputFieldError
+					if errors.As(err, &input) {
+						return inputFailure(input), nil
+					}
 					return server.Result{}, failureCode(err)
 				}
 				return server.Result{StructuredContent: result}, nil
@@ -141,6 +145,9 @@ func (c volcengine) invoke(ctx context.Context, call server.Call, reconcilable m
 		if original.Tool == "ensure_network" {
 			target.InstanceID = ""
 		}
+		if original.Tool == "start_server" && target.Region == "" {
+			target.Region = "cn-beijing"
+		}
 		if !reconcileIdentifier.MatchString(target.Region) ||
 			original.Tool != "ensure_network" && !reconcileIdentifier.MatchString(target.InstanceID) {
 			return json.Marshal(Outcome{Status: "unknown"})
@@ -152,11 +159,35 @@ func (c volcengine) invoke(ctx context.Context, call server.Call, reconcilable m
 		return json.Marshal(outcome)
 	}
 
-	var preview struct{}
-	if raw := call.Meta[server.MetaPreview]; len(raw) > 0 && json.Unmarshal(raw, &preview) != nil {
-		return nil, ErrInput
+	var preview struct {
+		Spec *cloudQuoteSpec `json:"spec"`
 	}
+	rawPreview, hasPreview := call.Meta[server.MetaPreview]
+	if hasPreview {
+		trimmed := bytes.TrimSpace(rawPreview)
+		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || json.Unmarshal(rawPreview, &preview) != nil {
+			return nil, ErrInput
+		}
+	}
+	ctx = withFrozenPreview(ctx, frozenPreview{present: hasPreview, spec: preview.Spec})
 	return c.Call(ctx, &credential, call.Name, call.Arguments, callID)
+}
+
+func inputFailure(err *InputFieldError) server.Result {
+	detail := struct {
+		Code  string `json:"code"`
+		Field string `json:"field,omitempty"`
+	}{Code: "mcp_input_invalid", Field: err.Field}
+	text := err.Message
+	if text == "" {
+		text = ErrInput.Error()
+	}
+	content, _ := json.Marshal(map[string]string{"type": "text", "text": text})
+	return server.Result{
+		Content:           []json.RawMessage{content},
+		StructuredContent: detail,
+		IsError:           true,
+	}
 }
 
 func clearCredential(value []byte) { clear(value) }
@@ -176,6 +207,8 @@ func failureCode(err error) operationCode {
 		return "mcp_input_invalid"
 	case errors.Is(err, ErrInstanceMissing):
 		return "not_found"
+	case errors.Is(err, ErrPreviewStale):
+		return "ops_preview_stale"
 	case errors.As(err, &upstream):
 		switch upstream.VendorCode {
 		case "server_sold_out", "Zone.NotOnSale", "OperationDenied.NoStock", "InsufficientResource", "Insufficient.InstanceCapacity":

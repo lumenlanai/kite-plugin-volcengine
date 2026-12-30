@@ -64,6 +64,36 @@
       }
     },
     {
+      "name": "preview_ensure_network",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "region": {
+            "type": "string"
+          },
+          "instanceType": {
+            "type": "string"
+          },
+          "zone": {
+            "type": "string"
+          },
+          "sshCidrs": {
+            "type": "array",
+            "description": "具体 IPv4/IPv6 CIDR 来源网段列表，用于放行 22 端口 SSH，例如 [\"203.0.113.10/32\"]；不能为空，并拒绝 0.0.0.0/0、::/0 或其他覆盖整个 IPv4/IPv6 地址空间的网段。 Concrete IPv4/IPv6 CIDR source ranges allowed to reach SSH on port 22, for example [\"203.0.113.10/32\"]; empty values and whole-internet ranges such as 0.0.0.0/0, ::/0, or combinations covering the entire IPv4/IPv6 address space are rejected.",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          }
+        },
+        "required": [
+          "region",
+          "instanceType"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "ensure_network",
       "inputSchema": {
         "type": "object",
@@ -76,6 +106,14 @@
           },
           "zone": {
             "type": "string"
+          },
+          "sshCidrs": {
+            "type": "array",
+            "description": "具体 IPv4/IPv6 CIDR 来源网段列表，用于放行 22 端口 SSH，例如 [\"203.0.113.10/32\"]；不能为空，并拒绝 0.0.0.0/0、::/0 或其他覆盖整个 IPv4/IPv6 地址空间的网段。 Concrete IPv4/IPv6 CIDR source ranges allowed to reach SSH on port 22, for example [\"203.0.113.10/32\"]; empty values and whole-internet ranges such as 0.0.0.0/0, ::/0, or combinations covering the entire IPv4/IPv6 address space are rejected.",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
           }
         },
         "required": [
@@ -85,6 +123,25 @@
         "additionalProperties": false
       },
       "reconcilable": true
+    },
+    {
+      "name": "preview_stop_server",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "region": {
+            "type": "string"
+          },
+          "instanceId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "region",
+          "instanceId"
+        ],
+        "additionalProperties": false
+      }
     },
     {
       "name": "stop_server",

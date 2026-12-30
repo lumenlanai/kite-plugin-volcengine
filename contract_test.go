@@ -62,6 +62,17 @@ func TestContract(t *testing.T) {
 		got[tool.Name] = tool.InputSchema
 	}
 	delete(got, "reconcile")
+	for _, name := range []string{"ensure_network", "preview_ensure_network"} {
+		schema, _ := got[name].(map[string]any)
+		properties, _ := schema["properties"].(map[string]any)
+		sshCidrs, _ := properties["sshCidrs"].(map[string]any)
+		description, _ := sshCidrs["description"].(string)
+		for _, fragment := range []string{"203.0.113.10/32", "0.0.0.0/0", "::/0"} {
+			if !strings.Contains(description, fragment) {
+				t.Errorf("%s sshCidrs description is missing %q", name, fragment)
+			}
+		}
+	}
 	if len(got) != len(want) {
 		t.Fatalf("catalog tool count = %d, want %d", len(got), len(want))
 	}
@@ -85,8 +96,49 @@ func TestResourceActionManifest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m.Protocol != "1.2" {
-		t.Fatalf("plugin protocol = %q, want 1.2", m.Protocol)
+	if m.Protocol != "1.3" {
+		t.Fatalf("plugin protocol = %q, want 1.3", m.Protocol)
+	}
+	if m.Version != "1.3.0" {
+		t.Fatalf("plugin version = %q, want 1.3.0", m.Version)
+	}
+	if m.Extension.Description.ZH != "服务器、网络、费用" || m.Extension.Description.EN != "Servers, networks and billing" {
+		t.Fatalf("plugin extension description = %+v", m.Extension.Description)
+	}
+	if err := m.Validate(); err != nil {
+		t.Fatalf("manifest validation failed: %v", err)
+	}
+	for name, want := range map[string]struct {
+		risk                   string
+		confirmWrite, internal bool
+		previewTool            string
+		reconcilable           bool
+	}{
+		"ensure_network":         {"write", true, false, "preview_ensure_network", true},
+		"preview_ensure_network": {"read", false, true, "", false},
+		"preview_start_server":   {"read", false, false, "", false},
+		"start_server":           {"write", true, false, "preview_start_server", true},
+		"preview_release_server": {"read", false, false, "", false},
+		"release_server":         {"delete", false, false, "preview_release_server", true},
+		"preview_stop_server":    {"read", false, true, "", false},
+		"stop_server":            {"write", false, false, "preview_stop_server", true},
+	} {
+		tool, ok := m.Tools[name]
+		if !ok {
+			t.Fatalf("manifest is missing tool %s", name)
+		}
+		if tool.Risk != want.risk || tool.ConfirmWrite != want.confirmWrite || tool.Internal != want.internal ||
+			tool.PreviewTool != want.previewTool || tool.Reconcilable != want.reconcilable {
+			t.Fatalf("tool %s card config = risk %q confirmWrite %v internal %v previewTool %q reconcilable %v, want %+v",
+				name, tool.Risk, tool.ConfirmWrite, tool.Internal, tool.PreviewTool, tool.Reconcilable, want)
+		}
+	}
+	previewNetwork := m.Tools["preview_ensure_network"]
+	if previewNetwork.Label.ZH != "预览网络准备与放行来源" || previewNetwork.Label.EN != "Preview network setup and SSH sources" {
+		t.Fatalf("preview_ensure_network label = %+v", previewNetwork.Label)
+	}
+	if ensureNetwork := m.Tools["ensure_network"]; ensureNetwork.TimeoutSec != 45 {
+		t.Fatalf("ensure_network timeoutSec = %d, want 45", ensureNetwork.TimeoutSec)
 	}
 	want := map[string]*manifest.ResourceAction{
 		"start_server": {Action: "start", Kinds: []string{"server"}, Arguments: map[string]json.RawMessage{
