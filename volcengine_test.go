@@ -325,9 +325,29 @@ func TestVolcengineServerTransitions(t *testing.T) {
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})
 	preview := requireResult(t, callTool(t, plugin, "preview_start_server", target, "oc_start", nil, nil))
-	contains(t, preview, "fixture · ecs.fixture · cn-beijing")
-	contains(t, preview, "以火山引擎页面为准")
-	contains(t, preview, "Check the price in Volcano Engine")
+	var startPreview struct {
+		Summary struct {
+			ZH string `json:"zh"`
+			EN string `json:"en"`
+		} `json:"summary"`
+		Lines []struct {
+			ZH string `json:"zh"`
+			EN string `json:"en"`
+		} `json:"lines"`
+	}
+	if err := json.Unmarshal(preview, &startPreview); err != nil {
+		t.Fatal(err)
+	}
+	if startPreview.Summary.ZH != "启动服务器" || startPreview.Summary.EN != "Start server" {
+		t.Fatalf("preview_start_server summary = %+v, want 启动服务器 / Start server", startPreview.Summary)
+	}
+	if len(startPreview.Lines) != 2 ||
+		startPreview.Lines[0].ZH != "fixture · ecs.fixture · cn-beijing" ||
+		startPreview.Lines[0].EN != "fixture · ecs.fixture · cn-beijing" ||
+		startPreview.Lines[1].ZH != "启动后可能产生费用，金额以火山引擎页面为准。" ||
+		startPreview.Lines[1].EN != "Starting this server may incur charges; check the price in Volcano Engine." {
+		t.Fatalf("preview_start_server lines = %+v", startPreview.Lines)
+	}
 	receipt := requireResult(t, callTool(t, plugin, "start_server", target, "oc_start", preview, nil))
 	contains(t, receipt, `"RequestId":"fixture"`)
 	requireCode(t, callTool(t, plugin, "stop_server", target, "oc_stop", nil, nil), "ops_permission_denied")
@@ -988,6 +1008,11 @@ func TestPreviewStopServer(t *testing.T) {
 	contains(t, raw, `"en":"Stop server"`)
 	contains(t, raw, `"zh":"fixture · ecs.fixture · cn-beijing"`)
 	contains(t, raw, `"en":"fixture · ecs.fixture · cn-beijing"`)
+	for _, forbidden := range []string{"StopInstance", "StoppedMode", "KeepCharging", "StopCharging", "; Check"} {
+		if strings.Contains(string(raw), forbidden) {
+			t.Errorf("preview_stop_server contains forbidden text %q: %s", forbidden, raw)
+		}
+	}
 	var preview struct {
 		Lines []struct {
 			ZH string `json:"zh"`
@@ -1004,9 +1029,9 @@ func TestPreviewStopServer(t *testing.T) {
 		index  int
 		zh, en []string
 	}{
-		{1, []string{"StopInstance", "StoppedMode", "普通停机", "节省停机"}, []string{"StopInstance", "StoppedMode", "normal stop", "economical stop"}},
-		{2, []string{"KeepCharging", "StopCharging", "vCPU", "云盘", "公网 IP/EIP", "固定带宽"}, []string{"KeepCharging", "StopCharging", "vCPU", "volumes", "public IP/EIP", "fixed bandwidth"}},
-		{3, []string{"包年包月", "以火山引擎页面为准"}, []string{"subscription", "Check the price in Volcano Engine"}},
+		{1, []string{"实际进入普通停机还是节省停机", "实例的计费方式、配置和账号在控制台的停机设置："}, []string{"Whether normal stop or economical stop applies", "instance's billing type, configuration and your console stop settings:"}},
+		{2, []string{"普通停机：实例及相关资源继续计费，费用与停机前一致。", "节省停机（仅部分未挂载本地盘的按量计费等实例支持）", "vCPU、GPU、内存停止计费", "云盘、镜像、公网 IP/EIP 和固定带宽继续计费。"}, []string{"Normal stop: the instance and its associated resources continue to be billed at the same rate.", "Economical stop (only for eligible instances such as pay-as-you-go instances without local volumes)", "vCPU, GPU and memory stop being billed", "volumes, images, public IP/EIP and fixed bandwidth continue to be billed."}},
+		{3, []string{"包年包月实例停机后不影响到期时间。", "最终费用以火山引擎页面为准。"}, []string{"Stopping a subscription instance does not affect its expiry date.", "Check the price in Volcano Engine."}},
 	} {
 		for _, fragment := range tc.zh {
 			if !strings.Contains(preview.Lines[tc.index].ZH, fragment) {
