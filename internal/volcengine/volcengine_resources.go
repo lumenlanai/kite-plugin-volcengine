@@ -58,7 +58,7 @@ func (v volcengine) resources(ctx context.Context, cred *OpsCredential, in cloud
 		}
 		kinds = []string{in.Kind}
 	}
-	regions := v.entry.Regions
+	regions := v.entry.Regions[:1]
 	view := OpsResources{Status: "ok", Rows: []OpsResource{}, FetchedAt: time.Now().UTC().Format(time.RFC3339)}
 	if in.Region != "" {
 		regions = []string{in.Region}
