@@ -39,7 +39,7 @@ func (c volcResourceCursor) encode() string {
 }
 
 func (v volcengine) resources(ctx context.Context, cred *OpsCredential, in cloudArgs) (json.RawMessage, error) {
-	if in.Region != "" && !slices.Contains(v.entry.Regions, in.Region) {
+	if in.Region != "" && !slices.Contains(v.entry.Regions, in.Region) && !slices.Contains([]string{"ip", "security_group", "vpc"}, in.Kind) {
 		return nil, &InputFieldError{Field: "region"}
 	}
 	if in.Kind == "region" {
