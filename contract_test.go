@@ -99,8 +99,8 @@ func TestResourceActionManifest(t *testing.T) {
 	if m.Protocol != "1.3" {
 		t.Fatalf("plugin protocol = %q, want 1.3", m.Protocol)
 	}
-	if m.Version != "1.4.0" {
-		t.Fatalf("plugin version = %q, want 1.4.0", m.Version)
+	if m.Version != "1.5.0" {
+		t.Fatalf("plugin version = %q, want 1.5.0", m.Version)
 	}
 	if m.Extension.Description.ZH != "服务器、网络、费用" || m.Extension.Description.EN != "Servers, networks and billing" {
 		t.Fatalf("plugin extension description = %+v", m.Extension.Description)

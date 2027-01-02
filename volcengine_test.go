@@ -35,11 +35,13 @@ func TestVolcengineReads(t *testing.T) {
 		name, action string
 		timeout      error
 		wantPages    int
+		region       string
+		budget       time.Duration
 	}{
-		{"cancel ListProjects pagination", "ListProjects", nil, 1},
-		{"cancel DescribeInstances pagination", "DescribeInstances", nil, 1},
-		{"ListProjects request timeout", "ListProjects", context.DeadlineExceeded, 2},
-		{"DescribeInstances request timeout", "DescribeInstances", os.ErrDeadlineExceeded, 2},
+		{"cancel ListProjects pagination", "ListProjects", nil, 1, "", 28 * time.Second},
+		{"cancel DescribeInstances pagination", "DescribeInstances", nil, 1, "cn-beijing", 12 * time.Second},
+		{"ListProjects request timeout", "ListProjects", context.DeadlineExceeded, 2, "", 28 * time.Second},
+		{"DescribeInstances request timeout", "DescribeInstances", os.ErrDeadlineExceeded, 2, "cn-beijing", 12 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
@@ -48,9 +50,8 @@ func TestVolcengineReads(t *testing.T) {
 			var pages int
 			plugin, err := newPlugin(func(req *http.Request) (*http.Response, error) {
 				deadline, ok := req.Context().Deadline()
-				const budget = 28 * time.Second
-				if !ok || deadline.Before(started.Add(budget)) || deadline.After(time.Now().Add(budget)) {
-					t.Errorf("expected a %s call budget, got deadline %v", budget, deadline)
+				if !ok || deadline.Before(started.Add(tc.budget)) || deadline.After(time.Now().Add(tc.budget)) {
+					t.Errorf("expected a %s call budget, got deadline %v", tc.budget, deadline)
 				}
 				action := req.URL.Query().Get("Action")
 				body := `{"Result":{"Total":1,"Projects":[{"ProjectName":"default"}]}}`
@@ -74,10 +75,10 @@ func TestVolcengineReads(t *testing.T) {
 				t.Fatal(err)
 			}
 			const requestJSON = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
-				"name":"list_resources","arguments":{"kind":"server","region":"cn-beijing"},
+				"name":"list_resources","arguments":{"kind":"server","region":%q},
 				"_meta":{%q:{"access_key_id":"fixture-ak","access_key_secret":"fixture-sk"}}
 			}}`
-			request := []byte(fmt.Sprintf(requestJSON, server.MetaCredentials))
+			request := []byte(fmt.Sprintf(requestJSON, tc.region, server.MetaCredentials))
 			var reply struct{ Result toolReply }
 			if err := json.Unmarshal(plugin.Handle(ctx, request), &reply); err != nil {
 				t.Fatal(err)
@@ -101,12 +102,15 @@ func TestVolcengineReads(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var mu sync.Mutex
-			requests := map[string]int{}
+			requests, rejected := map[string]int{}, ""
 			plugin := newFixturePlugin(t, func(req *http.Request) (*http.Response, error) {
 				query := req.URL.Query()
 				auth := req.Header.Get("Authorization")
 				action := query.Get("Action")
 				status, body := http.StatusOK, ""
+				if action == rejected {
+					return &http.Response{StatusCode: http.StatusUnauthorized, Body: io.NopCloser(strings.NewReader(`{"ResponseMetadata":{"Error":{"Code":"InvalidAccessKey"}}}`))}, nil
+				}
 				switch action {
 				case "QueryBalanceAcct", "ListBillOverviewByProd":
 					if req.Method != http.MethodPost || req.Header.Get("Content-Type") != "application/json" ||
@@ -150,6 +154,8 @@ func TestVolcengineReads(t *testing.T) {
 					case "1":
 						body = `{"Result":{"Total":2,"Projects":[{"ProjectName":"default"}]}}`
 					}
+				case "DescribeVpcs":
+					body = `{"Result":{"TotalCount":1,"Vpcs":[{"VpcId":"vpc-fixture"}]}}`
 				case "DescribeInstances", "DescribeVolumes", "DescribeSnapshots":
 					scope := strings.Split(strings.SplitN(auth, ",", 2)[0], "/")
 					if len(scope) != 5 || !slices.Contains(regions, scope[2]) {
@@ -265,6 +271,22 @@ func TestVolcengineReads(t *testing.T) {
 				if strings.Contains(string(more), `"id":"i-1"`) {
 					t.Fatalf("previous page item repeated: %s", more)
 				}
+				first := requireResult(t, callTool(t, plugin, tc.tool, `{"region":"cn-beijing"}`, "", nil, nil))
+				var page struct{ Next string }
+				_ = json.Unmarshal(first, &page)
+				regionNext, _ := json.Marshal(map[string]string{"region": "cn-beijing", "cursor": page.Next})
+				contains(t, requireResult(t, callTool(t, plugin, tc.tool, string(regionNext), "", nil, nil)),
+					`"kinds":[{"kind":"server","status":"ok"},{"kind":"disk","status":"ok"},{"kind":"snapshot","status":"not_activated"}]`)
+				for _, c := range []struct{ action, named, plain string }{
+					{"ListProjects", `{"region":"cn-beijing"}`, ""},
+					{"DescribeVolumes", `{"region":"cn-beijing"}`, ""},
+					{"DescribeInstances", string(regionNext), string(next)},
+				} {
+					rejected = c.action
+					requireCode(t, callTool(t, plugin, tc.tool, c.named, "", nil, nil), "credential_rejected")
+					contains(t, requireResult(t, callTool(t, plugin, tc.tool, c.plain, "", nil, nil)), `"status":"unreachable"`)
+				}
+				rejected = ""
 			default:
 				if got, want := got.Total, 0; got != want {
 					t.Errorf("got %v, want %v", got, want)
@@ -278,6 +300,33 @@ func TestVolcengineReads(t *testing.T) {
 			if got.Kinds[2].Count != nil {
 				t.Fatalf("inactive snapshot has a count: %s", raw)
 			}
+			if strings.Contains(string(raw), `"regions"`) {
+				t.Fatalf("a read without region lists regions: %s", raw)
+			}
+			clear(requests)
+			beijing := requireResult(t, callTool(t, plugin, tc.tool, `{"region":"cn-beijing"}`, "", nil, nil))
+			contains(t, beijing, `"regions":[{"id":"cn-beijing","name":{"zh":"北京","en":"Beijing"}}]`)
+			total := 0
+			for key, n := range requests {
+				total += n
+				if !strings.Contains(key, "/cn-beijing/") {
+					t.Errorf("read outside Beijing: %s", key)
+				}
+			}
+			if tc.name == "two projects in all six regions" && total != 6 {
+				t.Errorf("got %v, want %v", total, 6)
+			}
+			contains(t, requireResult(t, callTool(t, plugin, tc.tool, `{"kind":"vpc","region":"cn-beijing"}`, "", nil, nil)),
+				`"kinds":[{"kind":"vpc","status":"ok","count":1}]`)
+			plugin = newFixturePlugin(t, func(*http.Request) (*http.Response, error) {
+				return nil, errors.New("no upstream request expected")
+			})
+			all := requireResult(t, callTool(t, plugin, tc.tool, `{"kind":"region"}`, "", nil, nil))
+			contains(t, all, `"rows":[],"fetchedAt"`)
+			contains(t, all, `"regions":[{"id":"cn-beijing","name":{"zh":"北京","en":"Beijing"}},{"id":"cn-shanghai","name":{"zh":"上海","en":"Shanghai"}},{"id":"cn-guangzhou","name":{"zh":"广州","en":"Guangzhou"}},{"id":"cn-hongkong","name":{"zh":"中国香港","en":"Hong Kong (China)"}},{"id":"ap-southeast-1","name":{"zh":"柔佛","en":"Johor"}},{"id":"ap-southeast-3","name":{"zh":"雅加达","en":"Jakarta"}}]`)
+			reply := callTool(t, plugin, tc.tool, `{"kind":"vpc","region":"cn-nowhere"}`, "", nil, nil)
+			requireCode(t, reply, "mcp_input_invalid")
+			contains(t, reply.Content, `"field":"region"`)
 		})
 	}
 }

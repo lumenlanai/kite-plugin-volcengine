@@ -15,6 +15,9 @@ import (
 
 const volcPageSize = 50
 
+// regionReadTimeout ends a one-region read inside the plugin, before the caller's own limit does.
+const regionReadTimeout = 12 * time.Second
+
 type volcResourceScope struct{ kind, region, project string }
 
 type volcResourcePage struct {
@@ -36,6 +39,18 @@ func (c volcResourceCursor) encode() string {
 }
 
 func (v volcengine) resources(ctx context.Context, cred *OpsCredential, in cloudArgs) (json.RawMessage, error) {
+	if in.Region != "" && !slices.Contains(v.entry.Regions, in.Region) {
+		return nil, &InputFieldError{Field: "region"}
+	}
+	if in.Kind == "region" {
+		return json.Marshal(OpsResources{Status: "ok", Rows: []OpsResource{}, FetchedAt: time.Now().UTC().Format(time.RFC3339),
+			Regions: volcRegions(v.entry.Regions...)})
+	}
+	if in.Region != "" {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, regionReadTimeout)
+		defer cancel()
+	}
 	kinds := []string{"server", "disk", "snapshot"}
 	if in.Kind != "" {
 		if !slices.Contains(kinds, in.Kind) {
@@ -44,19 +59,17 @@ func (v volcengine) resources(ctx context.Context, cred *OpsCredential, in cloud
 		kinds = []string{in.Kind}
 	}
 	regions := v.entry.Regions
-	if in.Region != "" {
-		if !slices.Contains(regions, in.Region) {
-			return nil, ErrInput
-		}
-		regions = []string{in.Region}
-	}
 	view := OpsResources{Status: "ok", Rows: []OpsResource{}, FetchedAt: time.Now().UTC().Format(time.RFC3339)}
+	if in.Region != "" {
+		regions = []string{in.Region}
+		view.Regions = volcRegions(in.Region)
+	}
 	projects, err := v.volcProjects(ctx, cred)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
 	if err != nil {
-		if paginationInterrupted(err) {
+		if paginationInterrupted(err) || stopsRegionRead(&view, err) {
 			return nil, err
 		}
 		view.Status = "unreachable"
@@ -122,7 +135,7 @@ schedule:
 				count += pages[i].total
 				continue
 			}
-			if paginationInterrupted(failures[i]) {
+			if paginationInterrupted(failures[i]) || stopsRegionRead(&view, failures[i]) {
 				return nil, failures[i]
 			}
 			var upstream *UpstreamError
@@ -170,6 +183,21 @@ func appendVolcPage(view *OpsResources, cursor volcResourceCursor, page volcReso
 	}
 }
 
+// noteVolcKind records a kind this page of a one-region read queried; the worst status wins.
+func noteVolcKind(view *OpsResources, kind, status string) {
+	i := slices.IndexFunc(view.Kinds, func(k OpsKindCount) bool { return k.Kind == kind })
+	if i < 0 {
+		view.Kinds = append(view.Kinds, OpsKindCount{Kind: kind, Status: status})
+	} else if status == "unreachable" || view.Kinds[i].Status == "ok" {
+		view.Kinds[i].Status = status
+	}
+}
+
+// stopsRegionRead reports a failure a one-region read returns as is, so the caller does not go on to other regions.
+func stopsRegionRead(view *OpsResources, err error) bool {
+	return view.Regions != nil && failureCode(err) == "credential_rejected"
+}
+
 func paginationInterrupted(err error) bool {
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
@@ -180,16 +208,22 @@ func (v volcengine) continueVolcResources(ctx context.Context, cred *OpsCredenti
 			return err
 		}
 		page, err := v.readVolcResourcePage(ctx, cred, scopes[cursor.Scope], cursor.Token)
+		status := "ok"
 		if err != nil {
-			if paginationInterrupted(err) {
+			if paginationInterrupted(err) || stopsRegionRead(view, err) {
 				return err
 			}
 			var upstream *UpstreamError
 			if scopes[cursor.Scope].kind != "snapshot" || !errors.As(err, &upstream) || upstream.VendorCode != "SnapshotServiceNonactivated" {
-				view.Status = "unreachable"
+				view.Status, status = "unreachable", "unreachable"
+			} else {
+				status = "not_activated"
 			}
 		} else {
 			appendVolcPage(view, cursor, page)
+		}
+		if view.Regions != nil {
+			noteVolcKind(view, scopes[cursor.Scope].kind, status)
 		}
 		cursor.Scope++
 		cursor.Token, cursor.Skip = "", 0

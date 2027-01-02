@@ -66,7 +66,7 @@ func (v volcengine) Call(ctx context.Context, cred *OpsCredential, tool string, 
 	if input.Region == "" && tool != "list_resources" {
 		input.Region = "cn-beijing"
 	}
-	if input.Region != "" && !validRegion(input.Region) || input.DeleteDisks != nil {
+	if input.Region != "" && tool != "list_resources" && !validRegion(input.Region) || input.DeleteDisks != nil {
 		return nil, ErrInput
 	}
 	switch tool {
@@ -385,7 +385,8 @@ func (v volcengine) instance(ctx context.Context, cred *OpsCredential, in cloudA
 
 func (v volcengine) legacyNetworkResources(ctx context.Context, cred *OpsCredential, in cloudArgs) (json.RawMessage, error) {
 	view := OpsResources{Status: "ok", Rows: []OpsResource{}, FetchedAt: time.Now().UTC().Format(time.RFC3339)}
-	if in.Region == "" {
+	named := in.Region != ""
+	if !named {
 		in.Region = "cn-beijing"
 	}
 	var product, action, list, id, name string
@@ -416,6 +417,10 @@ func (v volcengine) legacyNetworkResources(ctx context.Context, cred *OpsCredent
 	}
 	if page*50 < view.Total {
 		view.Next = strconv.Itoa(page + 1)
+	}
+	if named {
+		view.Regions = volcRegions(in.Region)
+		view.Kinds = []OpsKindCount{{Kind: in.Kind, Status: "ok", Count: &view.Total}}
 	}
 	return json.Marshal(view)
 }
