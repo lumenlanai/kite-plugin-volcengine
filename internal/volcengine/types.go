@@ -52,6 +52,12 @@ type OpsResources struct {
 	Rows      []OpsResource  `json:"rows"`
 	Next      string         `json:"next,omitempty"`
 	FetchedAt string         `json:"fetchedAt"`
+	Regions   []OpsRegion    `json:"regions,omitempty"`
+}
+
+type OpsRegion struct {
+	ID   string    `json:"id"`
+	Name LocalText `json:"name"`
 }
 
 type OpsTerminal struct {
