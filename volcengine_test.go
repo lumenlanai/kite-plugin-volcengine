@@ -102,12 +102,15 @@ func TestVolcengineReads(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var mu sync.Mutex
-			requests := map[string]int{}
+			requests, rejected := map[string]int{}, ""
 			plugin := newFixturePlugin(t, func(req *http.Request) (*http.Response, error) {
 				query := req.URL.Query()
 				auth := req.Header.Get("Authorization")
 				action := query.Get("Action")
 				status, body := http.StatusOK, ""
+				if action == rejected {
+					return &http.Response{StatusCode: http.StatusUnauthorized, Body: io.NopCloser(strings.NewReader(`{"ResponseMetadata":{"Error":{"Code":"InvalidAccessKey"}}}`))}, nil
+				}
 				switch action {
 				case "QueryBalanceAcct", "ListBillOverviewByProd":
 					if req.Method != http.MethodPost || req.Header.Get("Content-Type") != "application/json" ||
@@ -269,10 +272,21 @@ func TestVolcengineReads(t *testing.T) {
 					t.Fatalf("previous page item repeated: %s", more)
 				}
 				first := requireResult(t, callTool(t, plugin, tc.tool, `{"region":"cn-beijing"}`, "", nil, nil))
-				_ = json.Unmarshal(first, &got)
-				next, _ = json.Marshal(map[string]string{"region": "cn-beijing", "cursor": got.Next})
-				contains(t, requireResult(t, callTool(t, plugin, tc.tool, string(next), "", nil, nil)),
+				var page struct{ Next string }
+				_ = json.Unmarshal(first, &page)
+				regionNext, _ := json.Marshal(map[string]string{"region": "cn-beijing", "cursor": page.Next})
+				contains(t, requireResult(t, callTool(t, plugin, tc.tool, string(regionNext), "", nil, nil)),
 					`"kinds":[{"kind":"server","status":"ok"},{"kind":"disk","status":"ok"},{"kind":"snapshot","status":"not_activated"}]`)
+				for _, c := range []struct{ action, named, plain string }{
+					{"ListProjects", `{"region":"cn-beijing"}`, ""},
+					{"DescribeVolumes", `{"region":"cn-beijing"}`, ""},
+					{"DescribeInstances", string(regionNext), string(next)},
+				} {
+					rejected = c.action
+					requireCode(t, callTool(t, plugin, tc.tool, c.named, "", nil, nil), "credential_rejected")
+					contains(t, requireResult(t, callTool(t, plugin, tc.tool, c.plain, "", nil, nil)), `"status":"unreachable"`)
+				}
+				rejected = ""
 			default:
 				if got, want := got.Total, 0; got != want {
 					t.Errorf("got %v, want %v", got, want)

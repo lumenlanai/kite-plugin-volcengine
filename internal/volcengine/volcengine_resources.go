@@ -69,7 +69,7 @@ func (v volcengine) resources(ctx context.Context, cred *OpsCredential, in cloud
 		return nil, ctx.Err()
 	}
 	if err != nil {
-		if paginationInterrupted(err) {
+		if paginationInterrupted(err) || stopsRegionRead(&view, err) {
 			return nil, err
 		}
 		view.Status = "unreachable"
@@ -135,7 +135,7 @@ schedule:
 				count += pages[i].total
 				continue
 			}
-			if paginationInterrupted(failures[i]) {
+			if paginationInterrupted(failures[i]) || stopsRegionRead(&view, failures[i]) {
 				return nil, failures[i]
 			}
 			var upstream *UpstreamError
@@ -193,6 +193,11 @@ func noteVolcKind(view *OpsResources, kind, status string) {
 	}
 }
 
+// stopsRegionRead reports a failure a one-region read returns as is, so the caller does not go on to other regions.
+func stopsRegionRead(view *OpsResources, err error) bool {
+	return view.Regions != nil && failureCode(err) == "credential_rejected"
+}
+
 func paginationInterrupted(err error) bool {
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
@@ -205,7 +210,7 @@ func (v volcengine) continueVolcResources(ctx context.Context, cred *OpsCredenti
 		page, err := v.readVolcResourcePage(ctx, cred, scopes[cursor.Scope], cursor.Token)
 		status := "ok"
 		if err != nil {
-			if paginationInterrupted(err) {
+			if paginationInterrupted(err) || stopsRegionRead(view, err) {
 				return err
 			}
 			var upstream *UpstreamError
