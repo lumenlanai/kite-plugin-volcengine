@@ -309,7 +309,7 @@ func TestVolcengineReads(t *testing.T) {
 			})
 			all := requireResult(t, callTool(t, plugin, tc.tool, `{"kind":"region"}`, "", nil, nil))
 			contains(t, all, `"rows":[],"fetchedAt"`)
-			contains(t, all, `"regions":[{"id":"cn-beijing","name":{"zh":"北京","en":"Beijing"}},{"id":"cn-shanghai","name":{"zh":"上海","en":"Shanghai"}},{"id":"cn-guangzhou","name":{"zh":"广州","en":"Guangzhou"}},{"id":"cn-hongkong","name":{"zh":"香港","en":"Hong Kong"}},{"id":"ap-southeast-1","name":{"zh":"柔佛","en":"Johor"}},{"id":"ap-southeast-3","name":{"zh":"雅加达","en":"Jakarta"}}]`)
+			contains(t, all, `"regions":[{"id":"cn-beijing","name":{"zh":"北京","en":"Beijing"}},{"id":"cn-shanghai","name":{"zh":"上海","en":"Shanghai"}},{"id":"cn-guangzhou","name":{"zh":"广州","en":"Guangzhou"}},{"id":"cn-hongkong","name":{"zh":"中国香港","en":"Hong Kong (China)"}},{"id":"ap-southeast-1","name":{"zh":"柔佛","en":"Johor"}},{"id":"ap-southeast-3","name":{"zh":"雅加达","en":"Jakarta"}}]`)
 			reply := callTool(t, plugin, tc.tool, `{"kind":"vpc","region":"cn-nowhere"}`, "", nil, nil)
 			requireCode(t, reply, "mcp_input_invalid")
 			contains(t, reply.Content, `"field":"region"`)

@@ -20,7 +20,7 @@ var regionNames = map[string]LocalText{
 	"cn-beijing":     {ZH: "北京", EN: "Beijing"},
 	"cn-shanghai":    {ZH: "上海", EN: "Shanghai"},
 	"cn-guangzhou":   {ZH: "广州", EN: "Guangzhou"},
-	"cn-hongkong":    {ZH: "香港", EN: "Hong Kong"},
+	"cn-hongkong":    {ZH: "中国香港", EN: "Hong Kong (China)"},
 	"ap-southeast-1": {ZH: "柔佛", EN: "Johor"},
 	"ap-southeast-3": {ZH: "雅加达", EN: "Jakarta"},
 }
