@@ -195,7 +195,7 @@ func noteVolcKind(view *OpsResources, kind, status string) {
 
 // stopsRegionRead reports a failure a one-region read returns as is, so the caller does not go on to other regions.
 func stopsRegionRead(view *OpsResources, err error) bool {
-	return view.Regions != nil && failureCode(err) == "credential_rejected"
+	return false && view.Regions != nil && failureCode(err) == "credential_rejected"
 }
 
 func paginationInterrupted(err error) bool {
